@@ -25,8 +25,8 @@
 
       <div class="analyze-layout">
         <aside class="platforms" id="platforms">
-          <button class="platforms-toggle" id="platformsToggle" aria-expanded="false">Supported platforms <span>+</span></button>
-          <ul class="platforms-list" id="platformsList"></ul>
+          <h2 class="platforms-title" id="platformsTitle">Supported platforms</h2>
+          <ul class="platforms-list" id="platformsList" aria-labelledby="platformsTitle"></ul>
         </aside>
 
         <form class="card form" id="analyzeForm">
@@ -37,7 +37,11 @@
 
           <label for="resume">Resume <span class="muted">(optional)</span></label>
           <input id="resume" type="file" accept=".pdf,.txt" aria-describedby="resumeHint" />
-          <p id="resumeHint" class="muted small field-hint">Optional. PDF or .txt; its projects count as evidence.</p>
+          <div class="file-attached hidden" id="resumeAttached">
+            <span class="file-attached-name" id="resumeName"></span>
+            <button type="button" class="file-remove" id="resumeRemove" aria-label="Remove attached resume" title="Remove">&times;</button>
+          </div>
+          <p id="resumeHint" class="muted small field-hint">Optional. PDF or .txt up to 5 MB; its projects and repo links count as evidence.</p>
 
           <label for="job">Target job</label>
           <textarea id="job" rows="4" required placeholder="Paste a job posting link, the requirements text, or describe the role you want."></textarea>
@@ -104,14 +108,15 @@
     <section id="view-explore" class="view hidden">
       <div class="hero">
         <h1>Explore Malaysia's tech landscape</h1>
-        <p class="muted">Browse niches, communities, and supply vs demand before committing to a goal.</p>
+        <p class="muted">See where tech roles are being hired right now, browse live postings, and find communities before committing to a goal.</p>
       </div>
 
       <div class="card explore-map">
         <div class="explore-map-header">
           <p class="eyebrow" id="exploreMapType">Malaysia · 3D map</p>
-          <h3>Supply &amp; demand by region</h3>
-          <p class="muted small" id="exploreMapHint">Drag to rotate; right-drag or use two fingers to pan. Select a region to isolate it, then zoom in for districts.</p>
+          <h3>Live tech job postings by region</h3>
+          <p class="muted small" id="exploreMapHint">Drag to rotate; right-drag or use two fingers to pan. Select a region to isolate it, then zoom in for districts. Prefer a list? Use “Browse as a list” below.</p>
+          <p class="explore-market-status hidden" id="exploreMarketStatus" role="status"></p>
         </div>
         <div class="explore-map-toolbar">
           <div class="explore-map-actions" role="group" aria-label="Map controls">
@@ -127,46 +132,57 @@
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span>Full screen</span>
           </button>
-          <div class="explore-map-time" role="group" aria-label="Timeline">
-            <button type="button" id="exploreMapPlay" aria-label="Play timeline" aria-pressed="false">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path class="play" d="M5 3.5v9l7-4.5z" fill="currentColor"/><path class="pause" d="M4.5 3.5h2.5v9H4.5zM9 3.5h2.5v9H9z" fill="currentColor"/></svg>
-            </button>
-            <input type="range" id="exploreMapPeriod" min="0" max="11" step="1" value="11" aria-label="Quarter" aria-valuetext="2026 Q4">
-            <output id="exploreMapPeriodLabel" for="exploreMapPeriod">2026 Q4</output>
-          </div>
         </div>
         <div class="explore-map-key" id="exploreMapKey"></div>
         <div class="explore-map-panel">
           <div class="explore-map-filters">
             <label for="communityFilter">Niche</label>
             <select id="communityFilter"></select>
-            <div class="explore-map-modes" id="exploreMapModes" role="group" aria-label="Map metric">
-              <button type="button" data-metric="supply" aria-pressed="false">Supply</button>
-              <button type="button" data-metric="demand" aria-pressed="false">Demand</button>
-              <button type="button" data-metric="gap" aria-pressed="true">Gap</button>
-            </div>
           </div>
           <div class="explore-map-summary" aria-live="polite">
             <p class="eyebrow" id="exploreMapNiche">All niches</p>
             <h3 id="exploreMapRegion">Malaysia</h3>
             <dl>
-              <div><dt>Profiles</dt><dd id="exploreMapSupply">—</dd></div>
-              <div><dt>Openings</dt><dd id="exploreMapDemand">—</dd></div>
-              <div><dt>Demand − supply</dt><dd id="exploreMapGap">—</dd></div>
+              <div><dt>Live postings</dt><dd id="exploreMapDemand">—</dd></div>
             </dl>
             <p class="muted small hidden" id="exploreMapRegionNote"></p>
           </div>
           <div class="explore-map-composition" id="exploreMapComposition"></div>
         </div>
-        <p class="explore-map-credit muted">Reference boundaries: <a href="https://raw.githubusercontent.com/dosm-malaysia/data-open/main/datasets/geodata/administrative_1_state.geojson">DOSM (states)</a> and <a href="https://raw.githubusercontent.com/nullifye/malaysia.geojson/master/malaysia.district.geojson">Malaysia GeoJSON (districts)</a>. Figures are illustrative.</p>
+        <p class="explore-map-credit muted">Reference boundaries: <a href="https://raw.githubusercontent.com/dosm-malaysia/data-open/main/datasets/geodata/administrative_1_state.geojson">DOSM (states)</a> and <a href="https://raw.githubusercontent.com/nullifye/malaysia.geojson/master/malaysia.district.geojson">Malaysia GeoJSON (districts)</a>. Postings: Google Jobs via SerpAPI, refreshed weekly; a sample of current listings, not every opening.</p>
+      </div>
+
+      <div class="card explore-list" id="exploreList">
+        <div class="explore-list-head">
+          <div>
+            <p class="eyebrow">Browse as a list</p>
+            <h3>Find a region or a job posting</h3>
+          </div>
+          <div class="subtabs" role="group" aria-label="List type">
+            <button type="button" class="subtab active" data-list-tab="regions" aria-pressed="true">Regions</button>
+            <button type="button" class="subtab" data-list-tab="postings" aria-pressed="false">Job postings</button>
+          </div>
+        </div>
+        <div class="explore-list-controls" id="exploreListRegionsControls">
+          <input type="search" id="exploreListSearch" placeholder="Search states or districts" aria-label="Search regions" />
+          <select id="exploreListLevel" aria-label="Region level"><option value="states">States</option><option value="districts">Districts</option></select>
+          <select id="exploreListSort" aria-label="Sort regions"><option value="count">Most postings</option><option value="name">A–Z</option></select>
+        </div>
+        <div class="explore-list-controls hidden" id="exploreListPostingsControls">
+          <input type="search" id="exploreListPostingSearch" placeholder="Search title, company or skill (e.g. Python)" aria-label="Search job postings" />
+          <select id="exploreListState" aria-label="Filter by state"></select>
+          <select id="exploreListNiche" aria-label="Filter by niche"></select>
+        </div>
+        <p class="muted small" id="exploreListCount" aria-live="polite"></p>
+        <div class="explore-list-results" id="exploreListResults"></div>
       </div>
 
       <div class="card explore-evidence-card">
         <div class="explore-evidence-head">
           <div>
-            <p class="eyebrow" id="exploreEvidenceScope">Malaysia · All niches · 2026 Q4</p>
+            <p class="eyebrow" id="exploreEvidenceScope">Malaysia · All niches · live</p>
             <h3>Evidence behind the numbers</h3>
-            <p class="muted small">Follows the region, niche and quarter selected on the map.</p>
+            <p class="muted small">Follows the region and niche selected on the map or in the list.</p>
           </div>
         </div>
         <div class="explore-map-evidence" id="exploreMapEvidence" aria-live="polite"></div>

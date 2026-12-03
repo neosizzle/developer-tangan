@@ -1,6 +1,6 @@
 """Generic page scraper: httpx + trafilatura text extraction, with an optional Playwright fallback
 for JS-rendered pages (only when PLAYWRIGHT_ENABLED and the plain fetch yields almost no text).
-Used for picoCTF, CTFtime, itch.io, Credly, Devpost, job-posting URLs and anything unrecognised."""
+Used for CTFtime, itch.io, Credly, Devpost, job-posting URLs and anything unrecognised."""
 
 import logging
 import re

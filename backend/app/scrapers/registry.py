@@ -1,5 +1,5 @@
 """Route a profile URL to its scraper. Dedicated scrapers use official/public APIs; everything else
-(picoCTF, CTFtime, itch.io, Credly, Devpost, personal sites) goes through the generic page scraper.
+(CTFtime, itch.io, Credly, Devpost, personal sites) goes through the generic page scraper.
 Do not add scrapers for LinkedIn, Indeed or JobStreet: their terms forbid scraping."""
 
 from app.scrapers.base import Scraper, host_matches, host_of
@@ -23,7 +23,6 @@ DEDICATED: tuple[Scraper, ...] = (
 )
 
 GENERIC_NAMES = {
-    "picoctf.org": "picoCTF",
     "ctftime.org": "CTFtime",
     "itch.io": "itch.io",
     "credly.com": "Credly",
@@ -31,6 +30,19 @@ GENERIC_NAMES = {
 }
 
 BLOCKED_HOSTS = ("linkedin.com", "indeed.com", "jobstreet.com", "jobstreet.com.my")
+
+# Platforms that used to be readable but no longer are. Links are skipped with this explanation, and the frontend
+# (via /api/static) lets them through instead of calling them unsupported.
+RETIRED_PLATFORMS = (
+    {
+        "name": "picoCTF",
+        "hosts": ["picoctf.org", "picoctf.com", "cylabacademy.org"],
+        "message": (
+            "picoCTF moved to CyLab Security Academy, which blocks automated readers, so it can't be read. "
+            "Add your picoCTF results to your resume, or link your CTFtime team instead."
+        ),
+    },
+)
 
 
 def scraper_for(url: str) -> Scraper:
@@ -42,6 +54,11 @@ def scraper_for(url: str) -> Scraper:
         if host_matches(host, (domain,)):
             return GenericScraper(name)
     return GenericScraper("Web")
+
+
+def retired_platform(url: str) -> dict | None:
+    host = host_of(url)
+    return next((p for p in RETIRED_PLATFORMS if host_matches(host, tuple(p["hosts"]))), None)
 
 
 def is_blocked(url: str) -> bool:

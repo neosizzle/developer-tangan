@@ -15,11 +15,17 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b-instruct"
     ollama_timeout: float = 300.0
     ollama_num_ctx: int = 8192
+    # Keep the model loaded between requests; a cold load costs ~25 s on a laptop GPU.
+    ollama_keep_alive: str = "30m"
+    ollama_warmup: bool = True
 
     # Jobs (SerpAPI Google Jobs)
     serpapi_key: str | None = None
     serpapi_location: str = "Malaysia"
     job_cache_hours: float = 24.0
+    # Explore map: live demand from SerpAPI (pages per niche x 6 niches searches per refresh)
+    market_pages_per_niche: int = 2
+    market_refresh_days: float = 7.0
 
     # Kaggle official API: either the newer single token or the legacy username + key pair
     kaggle_api_token: str | None = None
@@ -27,6 +33,8 @@ class Settings(BaseSettings):
     kaggle_key: str | None = None
 
     github_token: str | None = None
+    projects_temperature: float = 0.8  # creativity of project ideas; judgements always use 0
+    code_evidence: bool = True  # read repo source + manifests as evidence, not just READMEs
 
     # Temporary store
     db_path: Path = BACKEND_DIR / "data" / "developer_tangan.db"

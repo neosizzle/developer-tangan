@@ -57,3 +57,27 @@ def test_health_reports_config(client, respx_mock):
     health = client.get("/api/health").json()
     assert health["ollama"] == {"reachable": True, "model": "qwen2.5:7b-instruct", "model_pulled": True}
     assert health["serpapi_configured"] is False
+
+
+def test_static_lists_retired_platforms_and_hides_internal_keys(client):
+    data = client.get("/api/static").json()
+    assert "picoCTF" not in [p["name"] for p in data["platforms"]]
+    retired = {p["name"]: p for p in data["retired_platforms"]}
+    assert "cylabacademy.org" in retired["picoCTF"]["hosts"] and "CTFtime" in retired["picoCTF"]["message"]
+    assert not any(key.startswith("_") for key in data)
+
+
+def test_seed_reloads_when_static_json_changes(db, monkeypatch, tmp_path):
+    import json
+
+    from app.seed import seed as seed_module
+
+    source = json.loads(seed_module.STATIC_PATH.read_text())
+    changed = tmp_path / "static.json"
+    source["platforms"] = [{"name": "Only", "host": "only.example"}]
+    changed.write_text(json.dumps(source))
+    seed_module.seed(db)  # the real file
+    assert db.get_static("platforms")[0]["name"] == "GitHub"
+    monkeypatch.setattr(seed_module, "STATIC_PATH", changed)
+    seed_module.seed(db)
+    assert db.get_static("platforms") == [{"name": "Only", "host": "only.example"}]

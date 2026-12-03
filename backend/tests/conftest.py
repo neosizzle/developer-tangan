@@ -24,9 +24,11 @@ class FakeLLM:
 
     def __init__(self):
         self.calls: list[str] = []
+        self.temperatures: dict[str, float] = {}
 
-    async def structured(self, schema, system, user):
+    async def structured(self, schema, system, user, temperature=0.0):
         self.calls.append(schema.__name__)
+        self.temperatures[schema.__name__] = temperature
         if schema is JobUnderstanding:
             return JobUnderstanding(
                 title="Machine Learning Engineer",
@@ -57,7 +59,7 @@ class FakeLLM:
         if schema is SkillJudgements:
             skills = []
             for block in re.split(r"(?=## Requirement \d+: )", user):
-                header = re.match(r"## Requirement \d+: (.+?) \(", block)
+                header = re.match(r"## Requirement (\d+): ", block)
                 if not header:
                     continue
                 ids = re.findall(r"\[(c\d+)\]", block)
@@ -65,7 +67,15 @@ class FakeLLM:
                 if ids:
                     citations.insert(0, Citation(chunk_id=ids[0], note="Shows this skill."))
                     citations.append(Citation(chunk_id=ids[0], note="duplicate cite"))
-                skills.append(SkillJudgement(name=header.group(1), tier=3, coverage="Covered", citations=citations))
+                skills.append(
+                    SkillJudgement(
+                        number=int(header.group(1)),
+                        tier=3,
+                        coverage="Covered",
+                        citations=citations,
+                        next_steps=["Evaluation with numbers: add a metrics table to your README", "  "],
+                    )
+                )
             return SkillJudgements(skills=skills)
         if schema is ProjectIdeas:
             return ProjectIdeas(
@@ -146,13 +156,31 @@ def mock_github(respx_mock, user: str = "aisyah-dev") -> None:
                 "topics": ["pandas"],
                 "stargazers_count": 5,
                 "pushed_at": "2026-10-01",
+                "default_branch": "main",
                 "fork": False,
             },
             {"name": "forked", "full_name": f"{user}/forked", "html_url": "x", "fork": True},
         ]
     )
-    respx_mock.get(f"{api}/repos/{user}/ml-starter/languages").respond(json={"Python": 1000, "Dockerfile": 20})
-    respx_mock.get(f"{api}/repos/{user}/ml-starter/readme").respond(
+    raw = f"https://raw.githubusercontent.com/{user}/ml-starter/main"
+    respx_mock.get(f"{api}/repos/{user}/ml-starter/git/trees/main").respond(
+        json={
+            "tree": [
+                {"path": "README.md", "type": "blob", "size": 200},
+                {"path": "Dockerfile", "type": "blob", "size": 120},
+                {"path": "src", "type": "tree"},
+                {"path": "src/features.py", "type": "blob", "size": 400},
+                {"path": "tests/test_features.py", "type": "blob", "size": 300},
+                {"path": "node_modules/x/index.js", "type": "blob", "size": 50},
+            ]
+        }
+    )
+    respx_mock.get(f"{raw}/README.md").respond(
         text="# ml-starter\nTyped Python functions with pandas transformations. Tested with pytest. "
         "A FastAPI endpoint serves predictions from a Docker container."
+    )
+    respx_mock.get(f"{raw}/Dockerfile").respond(text="FROM python:3.11-slim\nRUN pip install fastapi uvicorn pandas\n")
+    respx_mock.get(f"{raw}/src/features.py").respond(
+        text="import pandas as pd\n\n\ndef add_ratios(df: pd.DataFrame) -> pd.DataFrame:\n"
+        "    df['ratio'] = df['a'] / df['b']\n    return df\n"
     )

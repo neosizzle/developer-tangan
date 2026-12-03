@@ -1,11 +1,14 @@
 import asyncio
+import time
 import uuid
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
+from app.jobs.market import NICHE_QUERIES, is_stale, market_view, refresh_market
 from app.llm.client import ollama_status
 from app.pipeline import STAGE_LABELS, STAGES, AnalysisInput
 from app.schemas import AnalysisCreated, AnalysisStatus, StageStatus
+from app.scrapers.registry import RETIRED_PLATFORMS
 
 router = APIRouter(prefix="/api")
 MAX_RESUME_BYTES = 5 * 1024 * 1024
@@ -27,8 +30,9 @@ async def health(request: Request) -> dict:
 @router.get("/static")
 async def static_data(request: Request) -> dict:
     """Seeded app data in the same shape the frontend used as MOCK (minus canned assessments)."""
-    data = request.app.state.db.all_static()
+    data = {k: v for k, v in request.app.state.db.all_static().items() if not k.startswith("_")}
     data.pop("resources", None)  # internal catalog for the pipeline
+    data["retired_platforms"] = list(RETIRED_PLATFORMS)
     return data
 
 
@@ -90,3 +94,56 @@ async def analysis_status(analysis_id: str, request: Request) -> AnalysisStatus:
         error=row["error"],
         result=row["result"],
     )
+
+
+# ---- Explore map: live market (demand) -------------------------------------------------------------
+
+MIN_MANUAL_REFRESH_SECONDS = 3600
+
+
+def _start_market_refresh(state) -> None:
+    if state.market_task and not state.market_task.done():
+        return
+    niches = [niche["name"] for niche in state.db.get_static("niches") or []]
+    state.market_task = asyncio.create_task(refresh_market(state.client, state.db, state.settings, niches))
+
+
+@router.get("/market")
+async def market(request: Request) -> dict:
+    """Live postings behind the Explore map. Starts a background refresh when the snapshot is older than
+    MARKET_REFRESH_DAYS (or missing); the response then says status="refreshing" and the client polls."""
+    state = request.app.state
+    settings = state.settings
+    refreshing = bool(state.market_task and not state.market_task.done())
+    if settings.serpapi_key and not refreshing and is_stale(state.db.get_market(), settings):
+        _start_market_refresh(state)
+        refreshing = True
+    view = market_view(state.db, settings)
+    if not settings.serpapi_key:
+        status, message = "disabled", "Live market data is off: set SERPAPI_KEY in backend/.env."
+    elif refreshing:
+        status, message = "refreshing", "Fetching live job postings…"
+    else:
+        status, message = ("ready" if view["postings"] else "empty"), None
+    return {
+        "status": status,
+        "message": message,
+        "refreshed_at": view["refreshed_at"],
+        "refresh_days": settings.market_refresh_days,
+        "searches_used": view["searches_used"],
+        "warnings": view["warnings"],
+        "niches": list(NICHE_QUERIES),
+        "postings": view["postings"],
+    }
+
+
+@router.post("/market/refresh", status_code=202)
+async def market_refresh(request: Request) -> dict:
+    state = request.app.state
+    if not state.settings.serpapi_key:
+        raise HTTPException(400, "Set SERPAPI_KEY in backend/.env first.")
+    snapshot = state.db.get_market()
+    if snapshot and time.time() - snapshot["refreshed_at"] < MIN_MANUAL_REFRESH_SECONDS:
+        raise HTTPException(429, "The market was refreshed less than an hour ago; try again later.")
+    _start_market_refresh(state)
+    return {"status": "refreshing"}

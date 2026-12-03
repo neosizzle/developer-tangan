@@ -4,6 +4,7 @@
 learning-resource catalog the pipeline picks from, tagged with each assessment's niche.
 """
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -37,10 +38,17 @@ def resource_catalog(data: dict[str, Any]) -> list[dict[str, Any]]:
     return catalog
 
 
+SEED_HASH_KEY = "_seed_hash"  # keys starting with "_" are internal and not served
+
+
 def seed(db: Database, force: bool = False) -> None:
-    if db.get_static("platforms") is not None and not force:
+    """(Re)load static.json whenever its contents change, so edits show up after a restart."""
+    raw = STATIC_PATH.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if db.get_static(SEED_HASH_KEY) == digest and not force:
         return
-    data = load_static_file()
+    data = json.loads(raw)
     for key in SERVED_KEYS:
         db.set_static(key, data[key])
     db.set_static("resources", resource_catalog(data))
+    db.set_static(SEED_HASH_KEY, digest)

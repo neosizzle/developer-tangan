@@ -3,6 +3,7 @@
 Run from backend/:  uv run uvicorn app.main:app --reload
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -13,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import router
 from app.config import Settings, get_settings
 from app.db import Database
-from app.llm.client import LLM, OllamaLLM
+from app.llm.client import LLM, CachedLLM, OllamaLLM
 from app.pipeline import Pipeline
 from app.seed.seed import seed
 
@@ -35,13 +36,21 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
         )
         app.state.settings = settings
         app.state.db = db
-        app.state.pipeline = Pipeline(db, settings, llm or OllamaLLM(settings), client)
+        model = llm or CachedLLM(OllamaLLM(settings), db, settings.ollama_model, settings.session_ttl_hours)
+        app.state.pipeline = Pipeline(db, settings, model, client)
+        app.state.client = client
         app.state.tasks = set()
+        app.state.market_task = None
+        if settings.ollama_warmup and llm is None:
+            warmup = asyncio.create_task(model.warmup())
+            app.state.tasks.add(warmup)
+            warmup.add_done_callback(app.state.tasks.discard)
         try:
             yield
         finally:
-            for task in app.state.tasks:
-                task.cancel()
+            for task in [*app.state.tasks, app.state.market_task]:
+                if task:
+                    task.cancel()
             await client.aclose()
             db.close()
 

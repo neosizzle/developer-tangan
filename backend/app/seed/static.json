@@ -9,10 +9,6 @@
       "host": "gitlab.com"
     },
     {
-      "name": "picoCTF",
-      "host": "picoctf.org"
-    },
-    {
       "name": "CTFtime",
       "host": "ctftime.org"
     },

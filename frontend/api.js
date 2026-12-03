@@ -21,6 +21,11 @@ const API = {
     return this.request("/static");
   },
 
+  // Live postings behind the Explore map. status: ready | refreshing | empty | disabled.
+  getMarket() {
+    return this.request("/market");
+  },
+
   startAnalysis(formData) {
     return this.request("/analyze", { method: "POST", body: formData });
   },

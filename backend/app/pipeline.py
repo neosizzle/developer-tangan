@@ -9,6 +9,7 @@ Grounding rules enforced here (not trusted to the LLM):
 
 import asyncio
 import difflib
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -17,16 +18,17 @@ import httpx
 
 from app.config import Settings
 from app.db import Database
-from app.jobs.serpapi import search_jobs
+from app.jobs.market import classify_niche
+from app.jobs.serpapi import clean_description, search_jobs
 from app.llm import prompts
-from app.llm.client import LLM, LLMError
+from app.llm.client import LLM, LLMError, LLMInvalidOutput
 from app.llm.schemas import JobJudgements, JobUnderstanding, ProjectIdeas, Requirement, SkillJudgements
 from app.rag.bm25 import BM25Index, tokenize
-from app.rag.chunker import Chunk, chunk_document
+from app.rag.chunker import CODE_KINDS, Chunk, chunk_document
 from app.schemas import AssessmentResult, Evidence, Job, Project, Resource, Skill
 from app.scrapers.base import Document, ScrapeContext, ScrapeError, clip, host_of
 from app.scrapers.generic import fetch_page
-from app.scrapers.registry import is_blocked, scraper_for
+from app.scrapers.registry import is_blocked, retired_platform, scraper_for
 from app.scrapers.resume import parse_resume
 
 log = logging.getLogger(__name__)
@@ -42,8 +44,11 @@ STAGES: list[tuple[str, str]] = [
 ]
 STAGE_LABELS = dict(STAGES)
 
-TOP_K_CHUNKS = 5
-ASSESS_BATCH = 3
+TOP_K_CHUNKS = 6  # per requirement: up to CODE_SLOTS code/config chunks, the rest README/resume/etc.
+CODE_SLOTS = 3
+MAX_EVIDENCE = 3
+MAX_CHUNKS_PER_DOC = 2  # retrieval diversity: one long file must not fill every slot
+ASSESS_BATCH = 1  # one requirement per call: batching made the 7B model mix requirements up
 CHUNK_PROMPT_CHARS = 700
 MAX_JOBS = 5
 PROJECT_KINDS = {"repo", "notebook", "model", "dataset", "space"}
@@ -68,6 +73,307 @@ class RunState:
     warnings: list[str] = field(default_factory=list)
 
 
+VAGUE_RE = re.compile(
+    r"detailed implementation|implementation details?|more details?|lacks? (?:specific )?details|more depth|"
+    r"in-depth|could be improved|further improvements?|well[- ]documented|fully demonstrate",
+    re.I,
+)
+BUT_RE = re.compile(r",?\s+but\s+", re.I)
+
+
+def tidy_feedback(tier: int, coverage: str, steps: list[str]) -> tuple[str, list[str]]:
+    """Enforce what the 7B model doesn't reliably follow from the prompt:
+    - a strong (tier 3) skill isn't given an invented gap: drop the "but ..." clause, keep at most one step;
+    - vague filler ("lacks detailed implementation") is removed from the summary, and steps made of it are dropped."""
+    parts = BUT_RE.split(coverage, maxsplit=1)
+    if len(parts) == 2:
+        head, gap = parts
+        if (tier == 3 or VAGUE_RE.search(gap)) and len(head.split()) >= 3:
+            coverage = head.rstrip(" .,;") + "."
+    steps = [step.strip() for step in steps if step.strip() and not VAGUE_RE.search(step)]
+    return coverage, steps[: 1 if tier == 3 else 3]
+
+
+# "add <object>", "implement <object>": the object runs until a preposition. Only the object is checked, so
+# "Add a Dockerfile to containerize the FastAPI app" isn't dropped just because FastAPI is shown.
+ADD_VERBS = r"(?:add|use|using|integrate|implement|introduce|adopt|document|include|compute|report|track|measure)"
+ADD_OBJECT_RE = re.compile(
+    rf"\b{ADD_VERBS}(?:\s+and\s+{ADD_VERBS})*\s+"  # "implement and document X": X is the object
+    r"(.+?)(?=\s+(?:to|in|into|for|with|that|so|by|and|from|on|via|of)\b|[.,;:]|$)",
+    re.I,
+)
+GENERIC_TERMS = {
+    "api",
+    "apis",
+    "endpoint",
+    "endpoints",
+    "python",
+    "code",
+    "data",
+    "model",
+    "models",
+    "service",
+    "services",
+    "app",
+    "application",
+    "test",
+    "tests",
+    "readme",
+    "project",
+    "pipeline",
+}
+# Words too vague to say whether something is already there ("add error handling", "add metrics").
+VAGUE_TERMS = {
+    "other",
+    "relevant",
+    "more",
+    "metric",
+    "metrics",
+    "detail",
+    "details",
+    "detailed",
+    "documentation",
+    "docs",
+    "section",
+    "script",
+    "scripts",
+    "file",
+    "files",
+    "example",
+    "examples",
+    "support",
+    "feature",
+    "features",
+    "error",
+    "errors",
+    "handling",
+    "logging",
+    "comments",
+    "type",
+    "hints",
+    "validation",
+    "input",
+    "simple",
+    "basic",
+    "new",
+    "proper",
+    "clear",
+    "explicit",
+    "better",
+    "process",
+    "steps",
+    "step",
+    "logic",
+    "function",
+    "functions",
+    "class",
+    "classes",
+    "case",
+    "cases",
+    "usage",
+    "set",
+    "results",
+    "result",
+    "score",
+    "scores",
+}
+
+
+BROAD_TERMS = {"ai", "ml", "llm", "llms", "agent", "agents"}  # too broad to show a specific thing is there
+TERM_RE = re.compile(r"[\w@#+.\-]+")
+TECHNICAL_RE = re.compile(r"[A-Z@#+\d]|\w[.\-]\w")  # a capital, digit or symbol: ChromaDB, JWT, recall@k, scikit-learn
+STEM_SUFFIXES = ("ations", "ation", "ating", "ated", "ates", "ate", "ings", "ing", "ers", "er", "ed", "es", "s", "e")
+
+
+def stem(token: str) -> str:
+    """Crude suffix stripping so "evaluation" matches "evaluate" and "queries" matches "query"-ish forms."""
+    for suffix in STEM_SUFFIXES:
+        if token.endswith(suffix) and len(token) - len(suffix) >= 4:
+            return token[: -len(suffix)]
+    return token
+
+
+@dataclass
+class RepoTokens:
+    """The tokens of each of the developer's repos (README, manifests, source), to check whether a step asks for
+    something a repo already has. Built from every indexed chunk, not just the ones cited for one requirement:
+    evidence for "RAG" may cite models.py while evaluate.py, cited elsewhere, already computes recall@k."""
+
+    tokens: dict[str, set[str]] = field(default_factory=dict)  # repo name -> tokens
+    files: dict[str, set[str]] = field(default_factory=dict)  # file name (lowercase) -> repo names
+
+    @classmethod
+    def from_chunks(cls, chunks: list[Chunk]) -> "RepoTokens":
+        index = cls()
+        for chunk in chunks:
+            if chunk.source != "GitHub" and chunk.source != "GitLab" or chunk.kind not in (*CODE_KINDS, "repo"):
+                continue
+            repo, _, path = chunk.title.partition("/")
+            # file paths count too: a Dockerfile shows Docker even if its text never says "dockerfile"
+            index.tokens.setdefault(repo, set()).update(stem(t) for t in tokenize(f"{chunk.title}\n{chunk.text}"))
+            if "." in path.rsplit("/", 1)[-1].strip("."):  # api.py, not Dockerfile: that one is also a thing to add
+                index.files.setdefault(path.rsplit("/", 1)[-1].lower(), set()).add(repo)
+        return index
+
+    def distinctive(self, token: str) -> bool:
+        """A word in at most half the repos says something about one of them. "clean" (every Makefile) or "create"
+        (most code) are in nearly all, so they can't tell whether this repo already does the thing."""
+        if len(self.tokens) < 2:
+            return True
+        return sum(token in tokens for tokens in self.tokens.values()) * 2 <= len(self.tokens)
+
+    def scope(self, step: str, cited_labels: list[str]) -> set[str]:
+        """Tokens of the repos the step is about: the ones it names (repo or file name), else the cited ones."""
+        lowered = step.lower()
+        named = {repo for repo in self.tokens if repo.lower() in lowered}
+        named |= {
+            repo
+            for name, repos in self.files.items()
+            if re.search(rf"(?<![\w/]){re.escape(name)}\b", lowered)
+            for repo in repos
+        }
+        repos = named or {label.split("/", 1)[0] for label in cited_labels} & self.tokens.keys()
+        return set().union(*(self.tokens[repo] for repo in repos)) if repos else set()
+
+
+def drop_shown_steps(steps: list[str], repos: RepoTokens, cited_labels: list[str]) -> list[str]:
+    """Drop "add X" steps when the repo they point at already has X: every specific word of what the step
+    asks to add appears there (e.g. "recall@k" when evaluate.py computes recall). The 7B model only sees the
+    chunks retrieved for one requirement, so it sometimes asks for work that is shown elsewhere."""
+
+    def asks_for_shown(step: str) -> bool:
+        objects = " ".join(match.group(1) for match in ADD_OBJECT_RE.finditer(step))
+
+        def specific(words: list[str]) -> set[str]:
+            tokens = {t for word in words for t in tokenize(word) if len(t) > 1 and "." not in t}
+            return {stem(t) for t in tokens - GENERIC_TERMS - VAGUE_TERMS - BROAD_TERMS}
+
+        # Word overlap can only vouch for technical terms: tool names, file names, metrics ("ChromaDB", "JWT",
+        # "Dockerfile", "recall@k"). Plain words ("feature creation") turn up in any repo, so they can't make
+        # a step redundant on their own, but every one of them must be present too ("agentic AI framework").
+        words = TERM_RE.findall(objects)
+        technical = {t for t in specific([w for w in words if TECHNICAL_RE.search(w)]) if repos.distinctive(t)}
+        return bool(technical) and technical | specific(words) <= repos.scope(step, cited_labels)
+
+    return [step for step in steps if not asks_for_shown(step)]
+
+
+# A citation whose own note says it isn't evidence ("... but does not involve agentic AI"). Retrieval always
+# returns its top chunks, so the model sometimes cites one just to reject it; the prompt forbids that, but the
+# 7B model still does it.
+REJECT_RE = re.compile(r"\b(?:unrelated|not related|irrelevant|not relevant|no relation)\b", re.I)
+NEGATION_RE = re.compile(r"\b(?:not(?! only| just)|no|lacks?|lacking|without)\s+([^.;,]{1,60})", re.I)
+# Words between the negation and what it negates: "does not show X", "no evidence of X".
+NEGATED_FILLER_RE = re.compile(
+    r"^(?:(?:involve|relate to|concern|show|demonstrate|use|include|cover|indicate|reflect|have|contain|"
+    r"evidence of|sign of|signs of|any|a|an|the)\s+)+",
+    re.I,
+)
+# "not explicit X", "no direct X": the work is related, only shallower. That's a partial, not a rejection.
+QUALIFIED_RE = re.compile(
+    r"^(?:explicit(?:ly)?|full(?:y)?|complete(?:ly)?|direct(?:ly)?|detailed|comprehensive|production|advanced|"
+    r"deep|specific|formal|extensive|much|enough|many|large-scale|end-to-end|robust)\b",
+    re.I,
+)
+
+
+def rejects_itself(note: str, requirement_name: str) -> bool:
+    """True when the citation's note says it isn't evidence for the requirement: "unrelated", or a negation that
+    names the requirement ("does not involve agentic AI", "focuses on retrieval, not data preprocessing").
+    Kept as partial: negations of a qualified or different thing ("not explicit containerization", "does not show
+    role-based access control" for Authentication), and requirements named only by generic words (API, data)."""
+    if REJECT_RE.search(note):
+        return True
+    named = set(tokenize(requirement_name)) - GENERIC_TERMS
+    if not named:
+        return False
+    for match in NEGATION_RE.finditer(note):
+        phrase = NEGATED_FILLER_RE.sub("", match.group(1).strip())
+        if QUALIFIED_RE.match(phrase):
+            continue
+        if len(named & set(tokenize(phrase))) * 2 >= len(named):  # at least half the requirement's own words
+            return True
+    return False
+
+
+# Self-description: the developer's own words about their work. Third-party records (badges, contest stats,
+# answers, published models, notebooks) and code/config are proof, not claims.
+CLAIM_KINDS = {"repo": "README", "resume": "resume", "profile": "profile"}
+
+
+def cap_claims(tier: int, coverage: str, steps: list[str], evidence: list[Evidence]) -> tuple[int, str, list[str]]:
+    """Strong (tier 3) needs proof. Evidence that is only README, resume or profile text caps at Partial, with a
+    first step telling the developer how to make it Strong."""
+    if tier < 3 or not evidence or any(item.kind not in CLAIM_KINDS for item in evidence):
+        return tier, coverage, steps
+    where = " and ".join(dict.fromkeys(CLAIM_KINDS[item.kind] for item in evidence))
+    coverage = f"{coverage.rstrip(' .')}, but only described in your {where}, not shown in code."
+    show = (
+        f"Show the code: publish the code behind this in a public repo, so a reviewer can check what your {where} says."
+    )
+    return 2, coverage, [show, *steps][:3]
+
+
+PROBLEM_AREAS = (
+    "developer tooling",
+    "education and learning",
+    "logistics and operations",
+    "open-source maintenance",
+    "security and privacy",
+    "healthcare operations",
+    "personal finance",
+    "energy and climate data",
+    "accessibility",
+    "research and science",
+    "small-business operations",
+    "games and interactive media",
+    "public transport and mobility",
+    "community and nonprofits",
+)
+
+
+def problem_areas(title: str, skills: list[str], count: int = 3) -> list[str]:
+    """Three different problem areas to set project ideas in. A 7B model gets generic even at high temperature;
+    a concrete area per project makes ideas specific. Picked from a hash of the role, so they're repeatable."""
+    seed = int(hashlib.sha256((title + "|" + "|".join(skills)).encode()).hexdigest(), 16)
+    start, step = seed % len(PROBLEM_AREAS), 5  # 5 is coprime with 14, so the picks never repeat
+    return [PROBLEM_AREAS[(start + i * step) % len(PROBLEM_AREAS)] for i in range(count)]
+
+
+def diverse_top(ranked: list[tuple[Chunk, float]], k: int = TOP_K_CHUNKS, code_slots: int = CODE_SLOTS) -> list[Chunk]:
+    """The best k chunks for a requirement, kept in rank order, with two kinds of balance:
+    - at most MAX_CHUNKS_PER_DOC from one document, so one long file can't fill every slot;
+    - code/config and prose (README, resume, ...) each get up to code_slots / k - code_slots slots. Prose repeats
+      keywords densely and would otherwise outrank the code that proves them. Unused slots go to the other side."""
+    per_doc: dict[int, int] = {}
+    code: list[Chunk] = []
+    prose: list[Chunk] = []
+    for chunk, _ in ranked:
+        if per_doc.get(chunk.doc_id, 0) >= MAX_CHUNKS_PER_DOC:
+            continue
+        per_doc[chunk.doc_id] = per_doc.get(chunk.doc_id, 0) + 1
+        (code if chunk.kind in CODE_KINDS else prose).append(chunk)
+    take_code = min(len(code), max(code_slots, k - len(prose)))
+    chosen = {id(c) for c in code[:take_code] + prose[: k - take_code]}
+    return [chunk for chunk, _ in ranked if id(chunk) in chosen]
+
+
+def code_snippet(text: str, query_tokens: set[str], limit: int = 240) -> str:
+    """The best-matching line of a code chunk plus the following lines, keeping newlines."""
+    body = text.split(":\n", 1)[1] if ":\n" in text else text
+    lines = [line.rstrip() for line in body.splitlines()]
+    if not lines:
+        return ""
+    best = max(range(len(lines)), key=lambda i: (len(query_tokens & set(tokenize(lines[i]))), -i))
+    snippet: list[str] = []
+    for line in lines[best:]:
+        if snippet and len("\n".join([*snippet, line])) > limit:
+            break
+        snippet.append(line)
+    text = "\n".join(snippet).strip("\n")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def best_snippet(text: str, query_tokens: set[str], limit: int = 240) -> str:
     body = text.split(": ", 1)[1] if text.startswith("[") and ": " in text else text
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", body) if len(s.strip()) > 20]
@@ -77,12 +383,113 @@ def best_snippet(text: str, query_tokens: set[str], limit: int = 240) -> str:
     return clip(best, limit)
 
 
-def closest(value: str, options: list[str]) -> str:
-    lowered = {option.lower(): option for option in options}
-    if value.lower() in lowered:
-        return lowered[value.lower()]
-    match = difflib.get_close_matches(value.lower(), list(lowered), n=1, cutoff=0)
-    return lowered[match[0]] if match else options[0]
+ROLE_ONLY_MAX_WORDS = 8
+ACRONYMS = {w: w.upper() for w in ("ai", "ml", "ui", "ux", "qa", "it", "bi", "nlp", "llm", "iot", "sre", "api")}
+ACRONYMS |= {"devops": "DevOps", "mlops": "MLOps", "fullstack": "Fullstack", "ios": "iOS"}
+SENIORITY_PREFIX_RE = re.compile(r"^(senior|sr\.?|junior|jr\.?|lead|principal|staff)\s+", re.I)
+
+
+def grounded_title(model_title: str, job_text: str) -> str:
+    """When the user typed just a role ("Applied AI Intern"), that IS the title: a 7B model tends to swap it for
+    a more common one. For a full posting, trust the model's extraction."""
+    text = " ".join(job_text.split()).strip(" .,:;-")
+    # A bare role has no sentences or lists: "Junior ML Engineer. Python, FastAPI" is a description, not a title.
+    if (
+        "\n" in job_text.strip()
+        or not text
+        or len(text.split()) > ROLE_ONLY_MAX_WORDS
+        or re.search(r"[.,;:!?()]", text)
+        or URL_RE.match(text)
+    ):
+        return model_title
+    title = SENIORITY_PREFIX_RE.sub("", text)
+    if any(c.isupper() for c in title):  # the user's own capitalisation wins
+        return title
+    return " ".join(ACRONYMS.get(word, word.capitalize()) for word in title.split())
+
+
+def snap_niche(value: str, title: str, job_text: str, niches: list[str]) -> str:
+    """Map the model's niche to a seeded one. Exact match first; then the Explore map's keyword classifier on the
+    model's niche, then on the title and text ("AI" -> AI / Machine learning); fuzzy matching only as a last
+    resort, and never with a cutoff of 0 (that once turned "AI" into "Data engineering")."""
+    lowered = {niche.lower(): niche for niche in niches}
+    if value.strip().lower() in lowered:
+        return lowered[value.strip().lower()]
+    for text, extra in ((value, ""), (title, job_text)):
+        niche = classify_niche(text, extra)
+        if niche in niches:
+            return niche
+    match = difflib.get_close_matches(value.lower(), list(lowered), n=1, cutoff=0.5)
+    return lowered[match[0]] if match else niches[0]
+
+
+GITHUB_REPO_RE = re.compile(r"github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]+)", re.I)
+MAX_LINKED_REPOS = 5
+
+
+def linked_github_repos(text: str, exclude: list[str]) -> list[str]:
+    """Repo links in a resume, minus ones the user already pasted (case- and slash-insensitive)."""
+    seen = {url.lower().rstrip("/") for url in exclude}
+    repos: list[str] = []
+    for owner, name in GITHUB_REPO_RE.findall(text):
+        name = name.rstrip(".").removesuffix(".git")
+        url = f"https://github.com/{owner}/{name}"
+        if name and url.lower() not in seen:
+            seen.add(url.lower())
+            repos.append(url)
+    return repos[:MAX_LINKED_REPOS]
+
+
+def dedupe_documents(docs: list[Document]) -> list[Document]:
+    """The same repo can arrive from a profile and from a resume link; keep the first copy."""
+    seen: set[str] = set()
+    unique = []
+    for doc in docs:
+        key = doc.url.lower().rstrip("/")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        unique.append(doc)
+    return unique
+
+
+SENIOR_TITLE_RE = re.compile(r"\b(senior|sr\.?|lead|head|principal|staff|manager|director|architect)\b", re.I)
+
+
+# "Minimum 8 years", "8+ years of experience", "3-5 yrs experience", "at least 5 years' experience".
+YEARS_RE = re.compile(r"(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*\d{1,2}\s*)?(?:years?|yrs?)\b", re.I)
+EXPERIENCE_RE = re.compile(r"experience|exp\b|professional|industry|working|track record", re.I)
+
+
+def required_years(text: str) -> int | None:
+    """The largest minimum years of experience a posting asks for (lower bound of a range), or None.
+    Only counts numbers with an experience word nearby, so "20 years in business" is ignored."""
+    found = []
+    for match in YEARS_RE.finditer(text or ""):
+        years = int(match.group(1))
+        window = text[max(0, match.start() - 40) : match.end() + 60]
+        if 1 <= years <= 15 and EXPERIENCE_RE.search(window):
+            found.append(years)
+    return max(found) if found else None
+
+
+def cap_job_tier(tier: int, posting: dict, skills: list[Skill]) -> int:
+    """Readiness can't exceed what the evidence supports, whatever the LLM says. Users are students and fresh
+    graduates and evidence can't prove years of employment, so:
+    - with no strong or partial skill, every job is a stretch;
+    - postings asking for 5+ years are a stretch, and 3-4 years at most "nearly ready";
+    - senior titles stay a stretch unless most requirements are strong."""
+    if not any(skill.tier >= 2 for skill in skills):
+        return 1
+    years = required_years(posting.get("description", ""))
+    if years is not None and years >= 5:
+        return 1
+    if years is not None and years >= 3:
+        tier = min(tier, 2)
+    strong = sum(skill.tier == 3 for skill in skills)
+    if SENIOR_TITLE_RE.search(posting.get("title", "")) and strong * 2 < len(skills):
+        return 1
+    return tier
 
 
 def _norm(value: str) -> str:
@@ -118,27 +525,42 @@ class Pipeline:
         self.db.update_analysis(state.analysis_id, status="running", stage=key, warnings=state.warnings)
 
     async def _run(self, state: RunState, inp: AnalysisInput) -> AssessmentResult:
-        self._stage(state, "scrape")
-        docs, job_text = await asyncio.gather(self.scrape(state, inp), self.read_job(inp.job))
+        """Independent work overlaps: the job is read and understood while profiles download, SerpAPI is
+        queried while skills are assessed, and project ideas are generated while jobs are ranked."""
+        pending: list[asyncio.Task] = []
 
-        self._stage(state, "understand")
-        job = await self.understand(job_text)
+        def start(coro) -> asyncio.Task:
+            task = asyncio.create_task(coro)
+            pending.append(task)
+            return task
 
-        self._stage(state, "index")
-        chunks = self.index(state, docs)
-        bm25 = BM25Index(chunks, [chunk.text for chunk in chunks])
+        try:
+            self._stage(state, "scrape")
+            job_task = start(self.understand_job(inp.job))
+            docs = await self.scrape(state, inp)
+            if not job_task.done():
+                self._stage(state, "understand")
+            job = await job_task
+            postings_task = start(self.fetch_postings(state, job, inp.location))
 
-        self._stage(state, "assess")
-        skills = await self.assess(job, bm25)
+            self._stage(state, "index")
+            chunks = self.index(state, docs)
+            bm25 = BM25Index(chunks, [chunk.text for chunk in chunks])
 
-        self._stage(state, "projects")
-        projects = await self.projects(job, skills, docs)
+            self._stage(state, "assess")
+            skills = await self.assess(job, bm25)
 
-        self._stage(state, "resources")
-        resources = self.resources(job.niche, skills)
-
-        self._stage(state, "jobs")
-        jobs = await self.jobs(state, job, skills, inp.location)
+            self._stage(state, "projects")
+            projects_task = start(self.projects(job, skills, docs))
+            resources = self.resources(job.niche, skills)
+            jobs_task = start(self.rank_jobs(job, skills, await postings_task))
+            projects = await projects_task
+            if not jobs_task.done():
+                self._stage(state, "jobs")
+            jobs = await jobs_task
+        finally:
+            for task in pending:
+                task.cancel()
 
         return AssessmentResult(
             title=job.title,
@@ -160,6 +582,8 @@ class Pipeline:
                 state.warnings.append(f"Skipped “{clip(url, 60)}”: not a link.")
             elif is_blocked(url):
                 state.warnings.append(f"Skipped {host_of(url)}: that site does not allow scraping.")
+            elif retired := retired_platform(url):
+                state.warnings.append(retired["message"])
             else:
                 allowed.append(url)
 
@@ -176,9 +600,20 @@ class Pipeline:
 
         if inp.resume:
             try:
-                docs.append(parse_resume(*inp.resume))
+                resume = parse_resume(*inp.resume)
             except ScrapeError as exc:
                 state.warnings.append(f"Resume: {exc}")
+            else:
+                docs.append(resume)
+                # Repos your resume links to are evidence even when they're not among a profile's top repos.
+                linked = linked_github_repos(resume.text, exclude=allowed)
+                found = await asyncio.gather(*(scraper_for(u).fetch(u, ctx) for u in linked), return_exceptions=True)
+                for url, result in zip(linked, found, strict=True):
+                    if isinstance(result, BaseException):
+                        log.info("Resume-linked repo %s skipped: %r", url, result)
+                    else:
+                        docs.extend(result)
+        docs = dedupe_documents(docs)
 
         if not docs:
             state.warnings.append("No evidence could be collected, so every requirement shows as a gap.")
@@ -202,6 +637,9 @@ class Pipeline:
 
     # ---- 2. understand -------------------------------------------------------------------------
 
+    async def understand_job(self, job: str) -> JobUnderstanding:
+        return await self.understand(await self.read_job(job))
+
     async def understand(self, job_text: str) -> JobUnderstanding:
         niches = [niche["name"] for niche in self.db.get_static("niches") or []]
         job = await self.llm.structured(
@@ -209,8 +647,9 @@ class Pipeline:
             prompts.UNDERSTAND_SYSTEM.format(niches="; ".join(niches)),
             prompts.UNDERSTAND_USER.format(job=job_text),
         )
+        job.title = grounded_title(job.title, job_text)
         if niches:
-            job.niche = closest(job.niche, niches)
+            job.niche = snap_niche(job.niche, job.title, job_text, niches)
         seen: set[str] = set()
         requirements: list[Requirement] = []
         for requirement in job.requirements:
@@ -228,7 +667,7 @@ class Pipeline:
         chunks: list[Chunk] = []
         for doc in docs:
             doc_id = self.db.add_document(state.analysis_id, doc.source, doc.kind, doc.url, doc.title, doc.text)
-            chunks.extend(chunk_document(doc_id, doc.source, doc.url, doc.title, doc.text, len(chunks) + 1))
+            chunks.extend(chunk_document(doc_id, doc.source, doc.url, doc.title, doc.text, len(chunks) + 1, doc.kind))
         self.db.add_chunks(state.analysis_id, [chunk.__dict__ for chunk in chunks])
         return chunks
 
@@ -238,61 +677,97 @@ class Pipeline:
         retrieved: list[list[Chunk]] = []
         for requirement in job.requirements:
             query = [requirement.name, requirement.requirement, *requirement.keywords]
-            retrieved.append([chunk for chunk, _ in bm25.search(query, k=TOP_K_CHUNKS)])
+            retrieved.append(diverse_top(bm25.search(query, k=TOP_K_CHUNKS * 8)))
 
-        skills: list[Skill] = []
-        for start in range(0, len(job.requirements), ASSESS_BATCH):
-            batch = list(
-                zip(
-                    job.requirements[start : start + ASSESS_BATCH], retrieved[start : start + ASSESS_BATCH], strict=True
+        # Batches run concurrently; Ollama serves them in parallel when OLLAMA_NUM_PARALLEL allows.
+        pairs = list(zip(job.requirements, retrieved, strict=True))
+        batches = [pairs[i : i + ASSESS_BATCH] for i in range(0, len(pairs), ASSESS_BATCH)]
+        repos = RepoTokens.from_chunks(bm25.items)
+        results = await asyncio.gather(*(self._assess_batch(job, batch, repos) for batch in batches))
+        skills = [skill for batch in results for skill in batch]
+
+        # A 7B model sometimes leaves a requirement out of a batch. Ask about each one again on its own rather
+        # than reporting "no evidence" for something it never judged.
+        missing = [i for i, skill in enumerate(skills) if skill is None]
+        if missing:
+            log.info("Re-assessing %d skipped requirement(s) one at a time", len(missing))
+            retried = await asyncio.gather(*(self._assess_batch(job, [pairs[i]], repos) for i in missing))
+            for i, (skill,) in zip(missing, retried, strict=True):
+                requirement = pairs[i][0]
+                skills[i] = skill or Skill(
+                    name=requirement.name,
+                    tier=1,
+                    requirement=requirement.requirement,
+                    coverage="Not assessed: the model skipped this one. Run the analysis again.",
+                    evidence=[],
                 )
-            )
-            skills.extend(await self._assess_batch(job, batch))
         return skills
 
-    async def _assess_batch(self, job: JobUnderstanding, batch: list[tuple[Requirement, list[Chunk]]]) -> list[Skill]:
+    async def _assess_batch(
+        self, job: JobUnderstanding, batch: list[tuple[Requirement, list[Chunk]]], repos: "RepoTokens | None" = None
+    ) -> list[Skill | None]:
+        """One Skill per requirement, or None where the model returned no judgement for it."""
         blocks = []
         for number, (requirement, chunks) in enumerate(batch, 1):
             evidence = (
                 "\n".join(f"[{c.id}] {clip(c.text, CHUNK_PROMPT_CHARS)}" for c in chunks) or "(no evidence found)"
             )
             blocks.append(
-                f"## Requirement {number}: {requirement.name} ({requirement.level})\n"
-                f"{requirement.requirement}\nEvidence chunks:\n{evidence}"
+                f"## Requirement {number}: {requirement.name}\n"
+                f"Importance: {requirement.level}. Needed: {requirement.requirement}\nEvidence chunks:\n{evidence}"
             )
-        judgements = await self.llm.structured(
-            SkillJudgements,
-            prompts.ASSESS_SYSTEM.format(seniority_bar=prompts.SENIORITY_BAR[job.seniority]),
-            prompts.ASSESS_USER.format(blocks="\n\n".join(blocks)),
-        )
-        by_name = {_norm(j.name): j for j in judgements.skills}
+        try:
+            judgements = await self.llm.structured(
+                SkillJudgements,
+                prompts.ASSESS_SYSTEM.format(seniority_bar=prompts.SENIORITY_BAR[job.seniority]),
+                prompts.ASSESS_USER.format(blocks="\n\n".join(blocks)),
+            )
+        except LLMInvalidOutput as exc:
+            log.warning("Assessment batch returned no valid judgements: %s", exc)
+            return [None] * len(batch)
+        by_number = {j.number: j for j in judgements.skills}
 
-        skills = []
+        skills: list[Skill | None] = []
         for position, (requirement, chunks) in enumerate(batch):
-            judgement = by_name.get(_norm(requirement.name))
-            if judgement is None and position < len(judgements.skills):
-                judgement = judgements.skills[position]
+            judgement = by_number.get(position + 1)
+            if judgement is None and len(judgements.skills) == len(batch):
+                judgement = judgements.skills[position]  # numbered wrongly, but one per requirement in order
+            if judgement is None:
+                skills.append(None)
+                continue
             allowed = {chunk.id: chunk for chunk in chunks}
             query_tokens = set(tokenize(" ".join([requirement.name, *requirement.keywords])))
             evidence: list[Evidence] = []
             cited_docs: set[int] = set()
-            for citation in judgement.citations if judgement else []:
+            for citation in judgement.citations:
                 chunk = allowed.pop(citation.chunk_id.strip().strip("[]"), None)  # pop: no duplicate cites
-                if chunk and chunk.doc_id not in cited_docs:  # one evidence row per source document
+                if chunk and rejects_itself(citation.note, requirement.name):
+                    continue
+                if chunk and chunk.doc_id not in cited_docs and len(evidence) < MAX_EVIDENCE:  # one row per document
                     cited_docs.add(chunk.doc_id)
                     evidence.append(
                         Evidence(
                             source=chunk.source,
                             label=chunk.title,
                             url=chunk.url,
-                            snippet=best_snippet(chunk.text, query_tokens),
+                            snippet=code_snippet(chunk.text, query_tokens)
+                            if chunk.kind in CODE_KINDS
+                            else best_snippet(chunk.text, query_tokens),
                             note=citation.note,
+                            kind=chunk.kind,
                         )
                     )
-            if evidence and judgement:
+            if evidence:
                 tier, coverage = judgement.tier, judgement.coverage
+                coverage, next_steps = tidy_feedback(tier, coverage, judgement.next_steps)
+                next_steps = drop_shown_steps(
+                    next_steps, repos or RepoTokens.from_chunks(chunks), [e.label for e in evidence]
+                )
+                if self.settings.code_evidence:  # only fair when we actually looked at the code
+                    tier, coverage, next_steps = cap_claims(tier, coverage, next_steps, evidence)
             else:
                 tier, coverage = 1, "No matching evidence"
+                next_steps = tidy_feedback(1, coverage, judgement.next_steps)[1]  # still says what to build
             skills.append(
                 Skill(
                     name=requirement.name,
@@ -300,6 +775,7 @@ class Pipeline:
                     requirement=requirement.requirement,
                     coverage=coverage,
                     evidence=evidence,
+                    next_steps=next_steps,
                 )
             )
         return skills
@@ -318,9 +794,13 @@ class Pipeline:
                 niche=job.niche,
                 seniority=job.seniority,
                 skills="\n".join(f"- {s.name}: {s.tier}" for s in skills),
+                gaps="\n".join(f"- {s.name} (tier {s.tier}): {s.requirement}" for s in skills if s.tier < 3)
+                or "\n".join(f"- {s.name} (tier 3): go deeper, at production level" for s in skills),
+                areas="; ".join(problem_areas(job.title, [s.name for s in skills])),
                 existing=", ".join(existing[:40]) or "none found",
                 stack="; ".join(stack)[:400] or "unknown",
             ),
+            temperature=self.settings.projects_temperature,
         )
         skill_names = {_norm(s.name): s.name for s in skills}
         gaps = [s.name for s in skills if s.tier < 3] or [s.name for s in skills]
@@ -338,6 +818,7 @@ class Pipeline:
                     duration=idea.duration,
                     description=idea.description,
                     steps=[step for step in idea.steps if step.strip()][:5],
+                    proof=idea.proof.strip(),
                 )
             )
         return projects[:3]
@@ -361,16 +842,18 @@ class Pipeline:
 
     # ---- 7. jobs -------------------------------------------------------------------------------
 
-    async def jobs(self, state: RunState, job: JobUnderstanding, skills: list[Skill], location: str) -> list[Job]:
+    async def fetch_postings(self, state: RunState, job: JobUnderstanding, location: str) -> list[dict]:
         query = job.title
         if location and location not in ("all", "Online"):
             query = f"{query} {location}"
         postings, warning = await search_jobs(query, self.client, self.db, self.settings)
         if warning:
             state.warnings.append(warning)
+        return postings
+
+    async def rank_jobs(self, job: JobUnderstanding, skills: list[Skill], postings: list[dict]) -> list[Job]:
         if not postings:
             return []
-
         strengths = [s for s in skills if s.tier >= 2] or skills
         profile_query = " ".join(f"{s.name} {s.requirement}" for s in strengths) + f" {job.niche}"
         index = BM25Index(postings, [f"{p['title']} {p['title']} {p['description']}" for p in postings])
@@ -383,10 +866,22 @@ class Pipeline:
             prompts.JOBS_USER.format(
                 skills="\n".join(f"- {s.name}: {s.tier}" for s in skills),
                 postings="\n\n".join(
-                    f"[{i}] {p['title']} at {p['company']}\n{clip(p['description'], 900)}" for i, p in enumerate(top)
+                    f"[{i}] {p['title']} at {p['company']}"
+                    + (f" (requires {y}+ years of experience)" if (y := required_years(p["description"])) else "")
+                    + f"\n{clip(p['description'], 1200)}"
+                    for i, p in enumerate(top)
                 ),
             ),
         )
         tiers = {j.index: j.tier for j in judgements.jobs if 0 <= j.index < len(top)}
-        jobs = [Job(**posting, tier=tiers.get(i, 1)) for i, posting in enumerate(top)]
+        jobs = [
+            Job.model_validate(
+                {
+                    **p,
+                    "description": clean_description(p["description"]),
+                    "tier": cap_job_tier(tiers.get(i, 1), p, skills),
+                }
+            )
+            for i, p in enumerate(top)
+        ]
         return sorted(jobs, key=lambda j: j.tier, reverse=True)
