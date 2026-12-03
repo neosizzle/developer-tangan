@@ -9,7 +9,7 @@ const today = () => {
 };
 const chips = (values) => `<div class="chips">${values.map((value) => `<span class="chip">${escapeHTML(value)}</span>`).join("")}</div>`;
 const demoAccounts = new Map();
-const events = structuredClone(MOCK.events);
+const events = structuredClone(DATA.events);
 let session = null;
 let signup = false;
 let assessment = null;
@@ -84,7 +84,7 @@ function recognizeProfile(value) {
   try {
     const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(value) ? value : `https://${value}`);
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
-    return MOCK.platforms.find((platform) => url.hostname === platform.host || url.hostname.endsWith(`.${platform.host}`)) || null;
+    return DATA.platforms.find((platform) => url.hostname === platform.host || url.hostname.endsWith(`.${platform.host}`)) || null;
   } catch {
     return null;
   }
@@ -96,17 +96,10 @@ function profileLines() {
 
 function renderPlatforms() {
   const detected = [...new Set(profileLines().map(recognizeProfile).filter(Boolean).map((platform) => platform.name))];
-  $("platformsList").innerHTML = MOCK.platforms.map((platform) => `<li class="${detected.includes(platform.name) ? "on" : ""}"><span>${escapeHTML(platform.name)}</span><span class="dot" aria-hidden="true"></span></li>`).join("");
+  $("platformsList").innerHTML = DATA.platforms.map((platform) => `<li class="${detected.includes(platform.name) ? "on" : ""}"><span>${escapeHTML(platform.name)}</span><span class="dot" aria-hidden="true"></span></li>`).join("");
   $("detected").innerHTML = detected.map((name) => `<span class="chip ok">${escapeHTML(name)} · recognized</span>`).join("");
   const unsupported = profileLines().filter((line) => !recognizeProfile(line)).length;
   if (unsupported) $("detected").insertAdjacentHTML("beforeend", `<span class="chip bad">${unsupported} unrecognized ${unsupported === 1 ? "link" : "links"}</span>`);
-}
-
-function pickAssessment(text) {
-  if (/machine learning|\bml\b|\bai\b|data scien|artificial intelligence|model|pandas/i.test(text)) return MOCK.assessments.ml;
-  if (/cyber|security|\bsoc\b|\bsiem\b|blue.team|ctf/i.test(text)) return MOCK.assessments.security;
-  if (/frontend|front.end|react|\bui\b|\bcss\b|accessibility/i.test(text)) return MOCK.assessments.web;
-  return MOCK.assessments.backend;
 }
 
 const TIERS = {
@@ -115,14 +108,23 @@ const TIERS = {
   1: { key: "missing", label: "Evidence gap" }
 };
 const JOB_TIERS = { 3: "Ready to apply", 2: "Nearly ready", 1: "Stretch role" };
+const SENIORITY = {
+  entry: { label: "Entry-level role", note: "Close the gaps to move every requirement up a tier." },
+  mid: { label: "Mid-level role", note: "Mid-level roles expect real, non-trivial use beyond tutorials." },
+  senior: { label: "Senior / specialized role", note: "Senior roles expect production depth and ownership." }
+};
+const safeUrl = (url) => /^https?:\/\//i.test(url || "") ? url : "";
 
 function tierMarkup(tier) {
   return [1, 2, 3].map((level) => `<span class="bar-seg ${level <= tier ? `on tier-${tier}` : ""}"></span>`).join("");
 }
 
-function renderAssessment(recipe, senior) {
+// `recipe` is the backend's analysis result (see CLAUDE.md "Result contract"). Seniority is already
+// reflected in the tiers by the LLM, so tiers are rendered as-is.
+function renderAssessment(recipe, warnings = []) {
   assessment = recipe;
-  const skills = recipe.skills.map((skill) => ({ ...skill, tier: senior ? Math.max(1, skill.tier - 1) : skill.tier }));
+  const skills = recipe.skills;
+  const level = SENIORITY[recipe.seniority] || SENIORITY.entry;
   const total = skills.reduce((sum, skill) => sum + skill.tier, 0);
   const overall = total >= skills.length * 2.5 ? 3 : total >= skills.length * 1.5 ? 2 : 1;
   const counts = [3, 2, 1].map((tier) => skills.filter((skill) => skill.tier === tier).length);
@@ -130,13 +132,15 @@ function renderAssessment(recipe, senior) {
   $("tierMark").className = `tier-mark t${overall}`;
   $("tierMark").setAttribute("role", "img");
   $("tierMark").setAttribute("aria-label", `Overall tier: ${TIERS[overall].label}`);
-  $("roleLevel").textContent = senior ? "Senior / specialized role" : "Entry-level role";
-  $("roleTitle").textContent = `${senior ? "Senior " : "Junior "}${recipe.title}`;
-  $("scoreSummary").textContent = `${counts[0]} strong, ${counts[1]} partial and ${counts[2]} gap${counts[2] === 1 ? "" : "s"} across ${skills.length} requirements. ${senior ? "Senior roles expect production depth and ownership." : "Close the gaps to move every requirement up a tier."}`;
+  $("roleLevel").textContent = level.label;
+  $("roleTitle").textContent = recipe.title;
+  $("scoreSummary").textContent = `${counts[0]} strong, ${counts[1]} partial and ${counts[2]} gap${counts[2] === 1 ? "" : "s"} across ${skills.length} requirements. ${level.note}`;
+  $("analysisWarnings").innerHTML = warnings.length ? `<p>Some sources couldn't be used</p><ul>${warnings.map((warning) => `<li>${escapeHTML(warning)}</li>`).join("")}</ul>` : "";
+  $("analysisWarnings").classList.toggle("hidden", !warnings.length);
   $("reqList").innerHTML = skills.map((skill) => {
     const evidence = skill.evidence || [];
     const rows = evidence.length
-      ? evidence.map((item) => `<li class="map-row"><div class="map-source"><span class="chip">${escapeHTML(item.source)}</span><a href="${escapeHTML(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(item.label)}</a></div><p class="map-snippet">${escapeHTML(item.snippet)}</p><p class="map-note">${escapeHTML(item.note)}</p></li>`).join("")
+      ? evidence.map((item) => `<li class="map-row"><div class="map-source"><span class="chip">${escapeHTML(item.source)}</span>${safeUrl(item.url) ? `<a href="${escapeHTML(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(item.label)}</a>` : `<span>${escapeHTML(item.label)}</span>`}</div><p class="map-snippet">${escapeHTML(item.snippet)}</p><p class="map-note">${escapeHTML(item.note)}</p></li>`).join("")
       : `<li class="map-empty"><strong>No evidence in the profile.</strong> Build an artifact that directly answers this requirement.</li>`;
     return `<details class="req">
       <summary class="req-head"><span class="req-name">${escapeHTML(skill.name)}</span><span class="req-sub">${escapeHTML(skill.coverage)}</span><span class="badge ${TIERS[skill.tier].key}">${TIERS[skill.tier].label}</span><span class="chevron" aria-hidden="true">⌄</span></summary>
@@ -150,7 +154,7 @@ function renderAssessment(recipe, senior) {
   }).join("");
   $("sub-projects").innerHTML = `<div class="grid">${recipe.projects.map((project, index) => `<article class="item"><p class="eyebrow">Build your own</p><h3 class="item-title">${escapeHTML(project.title)}</h3><p class="muted small">${escapeHTML(project.description)}</p>${chips(project.tags)}<div class="item-foot"><span class="muted">${escapeHTML(project.duration)}</span><button class="btn small" data-project="${index}">View brief</button></div></article>`).join("")}</div>`;
   renderUpskilling();
-  $("jobList").innerHTML = recipe.jobs.map((job, index) => `<article class="item"><span class="badge ${TIERS[job.tier].key}">${JOB_TIERS[job.tier]}</span><h3 class="item-title">${escapeHTML(job.title)}</h3><p class="item-meta">${escapeHTML(job.company)}</p><p class="item-meta">${escapeHTML(job.location)}</p><div class="item-foot"><span class="small">${escapeHTML(job.salary)}</span><button class="btn small" data-job="${index}">Details</button></div></article>`).join("");
+  $("jobList").innerHTML = recipe.jobs.length ? recipe.jobs.map((job, index) => `<article class="item"><span class="badge ${TIERS[job.tier].key}">${JOB_TIERS[job.tier]}</span><h3 class="item-title">${escapeHTML(job.title)}</h3><p class="item-meta">${escapeHTML(job.company)}</p><p class="item-meta">${escapeHTML(job.location)}</p><div class="item-foot"><span class="small">${escapeHTML(job.salary)}</span><button class="btn small" data-job="${index}">Details</button></div></article>`).join("") : '<p class="empty">No live job postings right now. See the notes above.</p>';
   $("results").classList.remove("hidden");
 }
 
@@ -183,7 +187,7 @@ const exploreScales = {
   demand: [["Fewer openings", 0x3f2f10], ["More openings", 0xf5a524]],
   gap: [["Surplus", 0x4f8dff], ["Balanced", 0x3a4e52], ["Shortage", 0xff5a4d]]
 };
-// Illustrative quarterly history ending at today's figures (MOCK.niches). Each niche grows at its own
+// Illustrative quarterly history ending at today's figures (DATA.niches). Each niche grows at its own
 // quarterly rate (demand and supply separately), with a small seeded drift per state and district.
 const explorePeriods = Array.from({ length: 12 }, (_, index) => {
   const quarter = 2024 * 4 + index; // 2024 Q1 … 2026 Q4
@@ -194,11 +198,11 @@ const exploreGrowth = { // per quarter: [demand, supply]
   "Cloud / DevOps": [0.045, 0.035], "Data engineering": [0.05, 0.03], "Game development": [-0.02, 0.01]
 };
 let explorePeriod = explorePeriods.length - 1;
-const exploreHistory = explorePeriods.map((_, period) => new Map(["all", ...MOCK.states].map((state) => [state, MOCK.niches.map((item) => exploreCounts(state, item, period))])));
+const exploreHistory = explorePeriods.map((_, period) => new Map(["all", ...DATA.states].map((state) => [state, DATA.niches.map((item) => exploreCounts(state, item, period))])));
 const exploreRows = new Map(exploreHistory[explorePeriod]); // the period on screen; updated in place
 
 function exploreCounts(state, item, period) {
-  const factor = state === "all" ? 1 : [0.32, 0.25, 0.12, 0.08][MOCK.states.indexOf(state)] || 0.02;
+  const factor = state === "all" ? 1 : [0.32, 0.25, 0.12, 0.08][DATA.states.indexOf(state)] || 0.02;
   const back = period - (explorePeriods.length - 1); // 0 now, negative in the past
   const [demandGrowth, supplyGrowth] = exploreGrowth[item.name] || [0.03, 0.03];
   const drift = (seed) => state === "all" ? 1 : 1 + (exploreHash(state + item.name + seed) - 0.5) * 0.05 * back;
@@ -298,9 +302,9 @@ function renderExploreKey(rows, nicheIndex) {
   const segments = exploreComposition(rows, exploreMetric);
   const heading = { supply: "Profile mix", demand: "Opening mix", gap: "Gap by niche" }[exploreMetric];
   const gap = exploreMetric === "gap";
-  $("exploreMapKey").innerHTML = MOCK.niches.map(({ name }, index) => chip([name, exploreNicheColors[index]])).join("") +
+  $("exploreMapKey").innerHTML = DATA.niches.map(({ name }, index) => chip([name, exploreNicheColors[index]])).join("") +
     (gap ? '<span class="muted">Muted colors = surplus. Stack size includes both shortages and surpluses.</span>' : "");
-  composition.innerHTML = `<h4>${heading}</h4><div class="explore-map-composition-bar" aria-hidden="true">${segments.map(({ value, color }) => `<span style="flex:${Math.abs(value)};background:${exploreHex(color)}"></span>`).join("")}</div><ul>${segments.map(({ value, color }, index) => `<li><span>${swatch(color)}${escapeHTML(MOCK.niches[index].name)}</span><strong>${gap ? exploreSigned(value) : value.toLocaleString()}</strong></li>`).join("")}</ul>`;
+  composition.innerHTML = `<h4>${heading}</h4><div class="explore-map-composition-bar" aria-hidden="true">${segments.map(({ value, color }) => `<span style="flex:${Math.abs(value)};background:${exploreHex(color)}"></span>`).join("")}</div><ul>${segments.map(({ value, color }, index) => `<li><span>${swatch(color)}${escapeHTML(DATA.niches[index].name)}</span><strong>${gap ? exploreSigned(value) : value.toLocaleString()}</strong></li>`).join("")}</ul>`;
 }
 
 // ---- Evidence behind the selected region's numbers ----
@@ -327,7 +331,7 @@ function exploreSamplePostings(regionId, place, rows, nicheIndex, count) {
       niche = rows.findIndex(({ demand }) => (roll -= demand) < 0);
       if (niche < 0) niche = 0;
     }
-    const name = MOCK.niches[niche].name;
+    const name = DATA.niches[niche].name;
     const titles = exploreJobTitles[name], [low, high] = exploreJobSalary[name];
     const from = Math.round((low + (high - low) * 0.6 * exploreHash(seed + "s")) / 100) * 100;
     const days = 1 + Math.floor(exploreHash(seed + "d") * 20);
@@ -346,13 +350,13 @@ function renderExploreEvidence(rows, nicheIndex) {
   const district = exploreGeometry?.districts.get(exploreSelected);
   const state = district?.state || exploreSelected;
   const place = district ? `${district.name}, ${district.state}` : exploreSelected === "all" ? "Malaysia" : exploreSelected;
-  const niche = nicheIndex >= 0 ? MOCK.niches[nicheIndex].name : null;
+  const niche = nicheIndex >= 0 ? DATA.niches[nicheIndex].name : null;
   const sum = (list, key) => (nicheIndex >= 0 ? [list[nicheIndex]] : list).reduce((total, row) => total + row[key], 0);
   const previous = explorePeriod > 0 ? exploreHistory[explorePeriod - 1].get(exploreSelected) : null;
   const openings = sum(rows, "demand"), profiles = sum(rows, "supply");
   const change = (now, before) => before ? `${now >= before ? "+" : "−"}${Math.abs(Math.round((now - before) / before * 100))}%` : "—";
   const vs = previous ? `vs ${explorePeriods[explorePeriod - 1]}` : "first quarter shown";
-  const topNiche = MOCK.niches[rows.reduce((best, row, index) => row.demand > rows[best].demand ? index : best, 0)].name;
+  const topNiche = DATA.niches[rows.reduce((best, row, index) => row.demand > rows[best].demand ? index : best, 0)].name;
   const submissions = previous ? Math.max(0, profiles - sum(previous, "supply")) + Math.round(profiles * 0.06) : Math.round(profiles * 0.1);
   const inRegion = (location) => state === "all" || location === state;
   const fitsNiche = (item) => !niche || item.niche === niche;
@@ -360,7 +364,7 @@ function renderExploreEvidence(rows, nicheIndex) {
   const onlineEvents = state === "all" ? [] : publicEvents().filter((event) => fitsNiche(event) && event.state === "Online");
   // Institutions feeding this region's supply. Profiles are shared out by how many of the shown niches
   // each one teaches (about 70% of profiles list an institution); the counts are illustrative.
-  const institutions = MOCK.institutions.filter((item) => inRegion(item.state) && (!niche || item.niches.includes(niche)));
+  const institutions = DATA.institutions.filter((item) => inRegion(item.state) && (!niche || item.niches.includes(niche)));
   const weights = institutions.map((item) => (niche ? 1 : item.niches.length) * (0.6 + 0.8 * exploreHash(item.name)));
   const weightSum = weights.reduce((total, weight) => total + weight, 0) || 1;
   const linked = institutions.map((item, index) => ({ ...item, profiles: Math.round(profiles * 0.7 * weights[index] / weightSum) }))
@@ -371,7 +375,7 @@ function renderExploreEvidence(rows, nicheIndex) {
   const stat = (value, label, text = false) => `<div><strong${text ? ' class="text"' : ""}>${value}</strong><span>${label}</span></div>`;
   const postings = exploreSamplePostings(exploreSelected, district ? district.name : state === "all" ? "Kuala Lumpur" : state, rows, nicheIndex, Math.min(4, openings));
 
-  const supplyRows = MOCK.niches.map((item, index) => ({ name: item.name, color: exploreNicheColors[index], now: rows[index].supply, added: previous ? rows[index].supply - previous[index].supply : null }))
+  const supplyRows = DATA.niches.map((item, index) => ({ name: item.name, color: exploreNicheColors[index], now: rows[index].supply, added: previous ? rows[index].supply - previous[index].supply : null }))
     .filter((_, index) => nicheIndex < 0 || index === nicheIndex).sort((a, b) => b.now - a.now);
   const maxSupply = Math.max(1, ...supplyRows.map(({ now }) => now));
   $("exploreEvidenceScope").textContent = `${place} · ${niche || "All niches"} · ${explorePeriods[explorePeriod]}`;
@@ -399,7 +403,7 @@ function renderExploreEvidence(rows, nicheIndex) {
 function renderExploreMap() {
   if ($("view-explore").classList.contains("hidden")) return;
   const niche = $("communityFilter").value;
-  const nicheIndex = MOCK.niches.findIndex(({ name }) => name === niche);
+  const nicheIndex = DATA.niches.findIndex(({ name }) => name === niche);
   const district = exploreGeometry?.districts.get(exploreSelected);
   const rows = exploreRows.get(exploreSelected);
   const { demand, supply } = nicheIndex >= 0 ? rows[nicheIndex] : rows.reduce((total, item) => ({
@@ -455,9 +459,9 @@ function renderExplore() {
 function renderDirectory() {
   const state = $("directoryState").value, niche = $("directoryNiche").value;
   const fits = (item, location) => (niche === "all" || item.niche === niche) && (state === "all" || location === state || location === "Online");
-  const communities = MOCK.communities.filter((community) => fits(community, community.location));
+  const communities = DATA.communities.filter((community) => fits(community, community.location));
   const upcoming = publicEvents().filter((event) => fits(event, event.state));
-  $("communityList").innerHTML = communities.length ? communities.map((community) => `<article class="list-row"><div class="left"><p class="item-title">${escapeHTML(community.title)}</p><p class="item-meta">${escapeHTML(community.platform)} · ${escapeHTML(community.location)}</p>${chips([community.niche])}</div><button class="btn small" data-community="${MOCK.communities.indexOf(community)}">About</button></article>`).join("") : '<p class="empty">No matching communities. Try another state or niche.</p>';
+  $("communityList").innerHTML = communities.length ? communities.map((community) => `<article class="list-row"><div class="left"><p class="item-title">${escapeHTML(community.title)}</p><p class="item-meta">${escapeHTML(community.platform)} · ${escapeHTML(community.location)}</p>${chips([community.niche])}</div><button class="btn small" data-community="${DATA.communities.indexOf(community)}">About</button></article>`).join("") : '<p class="empty">No matching communities. Try another state or niche.</p>';
   $("exploreEvents").innerHTML = eventRows(upcoming);
   $("directoryEventsCount").textContent = `· ${upcoming.length}`;
   $("directoryCommunitiesCount").textContent = `· ${communities.length}`;
@@ -466,7 +470,7 @@ function renderDirectory() {
 
 function login(name, email) {
   const key = email.toLowerCase();
-  if (!demoAccounts.has(key)) demoAccounts.set(key, { name, email, points: 100, contributions: structuredClone(MOCK.contributions), redeemed: [], shares: new Set() });
+  if (!demoAccounts.has(key)) demoAccounts.set(key, { name, email, points: 100, contributions: structuredClone(DATA.contributions), redeemed: [], shares: new Set() });
   session = demoAccounts.get(key);
   $("authForm").reset();
   renderContributor();
@@ -490,7 +494,7 @@ function renderContributor() {
     const steps = statuses.map((status, stepIndex) => `<span class="step ${item.status === "rejected" ? (stepIndex === 2 ? "fail" : "done") : stepIndex < index || item.status === "verified" ? "done" : stepIndex === index ? "current" : ""}">${item.status === "rejected" && stepIndex === 2 ? "Rejected" : status[0].toUpperCase() + status.slice(1)}</span>`).join("");
     return `<article class="list-row contribution-row"><div class="left"><p class="item-title">${escapeHTML(item.title)}</p><p class="item-meta">${escapeHTML(item.niche)} · ${escapeHTML(item.state)} · ${dateLabel(item.date)}</p><div class="steps" aria-label="Validation progress">${steps}</div><p class="muted small field-hint">${escapeHTML(item.note)}</p>${item.notes ? `<p class="small field-hint">Your notes: ${escapeHTML(item.notes)}</p>` : ""}</div><div class="contribution-actions"><span class="badge ${item.status}">${item.status[0].toUpperCase() + item.status.slice(1)}</span>${["submitted", "reviewing"].includes(item.status) ? `<button class="btn small" data-review="${escapeHTML(item.id)}">Complete review</button>` : ""}</div></article>`;
   }).join("");
-  $("rewardList").innerHTML = MOCK.rewards.map((reward) => {
+  $("rewardList").innerHTML = DATA.rewards.map((reward) => {
     const redeemed = session.redeemed.some((item) => item.id === reward.id);
     return `<div class="list-row"><div class="left"><p class="item-title">${escapeHTML(reward.title)}</p><p class="item-meta">${escapeHTML(reward.partner)}</p><p class="small field-hint">${reward.cost} points</p></div><button class="btn small" data-reward="${reward.id}" ${redeemed || session.points < reward.cost ? "disabled" : ""}>${redeemed ? "Redeemed" : "Redeem"}</button></div>`;
   }).join("");
@@ -528,11 +532,11 @@ function reviewContribution(id) {
   renderUpskilling();
 }
 
-populateSelect("analysisLocation", [...MOCK.states, "Online"], "Anywhere in Malaysia");
-populateSelect("communityFilter", MOCK.niches.map((niche) => niche.name), "All niches");
-populateSelect("cNiche", MOCK.niches.map((niche) => niche.name));
-populateSelect("cType", MOCK.types);
-populateSelect("cState", [...MOCK.states, "Online"]);
+populateSelect("analysisLocation", [...DATA.states, "Online"], "Anywhere in Malaysia");
+populateSelect("communityFilter", DATA.niches.map((niche) => niche.name), "All niches");
+populateSelect("cNiche", DATA.niches.map((niche) => niche.name));
+populateSelect("cType", DATA.types);
+populateSelect("cState", [...DATA.states, "Online"]);
 $("cDate").min = today();
 renderPlatforms();
 route();
@@ -548,8 +552,8 @@ $("profiles").addEventListener("input", () => {
   renderPlatforms();
 });
 $("fillSample").addEventListener("click", () => {
-  $("profiles").value = MOCK.sample.profiles;
-  $("job").value = MOCK.sample.job;
+  $("profiles").value = DATA.sample.profiles;
+  $("job").value = DATA.sample.job;
   showError("analysisError", "");
   renderPlatforms();
 });
@@ -565,26 +569,42 @@ $("analyzeForm").addEventListener("submit", async (event) => {
     return;
   }
   showError("analysisError", "");
-  const recipe = pickAssessment($("job").value);
-  const senior = /senior|\bsr\.?\b|lead|principal|staff|speciali[sz]ed|architect|production.scale/i.test($("job").value);
   const submit = $("analyzeForm").querySelector('[type="submit"]');
   submit.disabled = true;
   $("fillSample").disabled = true;
   $("results").classList.add("hidden");
   $("loading").classList.remove("hidden");
   $("loading").setAttribute("role", "status");
-  $("loadingText").textContent = "Matching evidence from your profiles…";
-  await new Promise((resolve) => setTimeout(resolve, 900));
-  renderAssessment(recipe, senior);
-  $("loading").classList.add("hidden");
-  submit.disabled = false;
-  $("fillSample").disabled = false;
+  $("loadingText").textContent = "Starting analysis…";
+  $("loadingStages").innerHTML = "";
+  const form = new FormData();
+  form.append("profiles", $("profiles").value);
+  form.append("job", $("job").value);
+  form.append("location", $("analysisLocation").value);
+  if ($("resume").files[0]) form.append("resume", $("resume").files[0]);
+  let finished = null;
+  try {
+    const { id } = await API.startAnalysis(form);
+    finished = await API.pollAnalysis(id, (status) => {
+      $("loadingText").textContent = status.stage_label || "Queued…";
+      $("loadingStages").innerHTML = status.stages.map((stage) => `<li class="${stage.state}">${escapeHTML(stage.label)}</li>`).join("");
+    });
+    renderAssessment(finished.result, finished.warnings);
+  } catch (error) {
+    const notes = error.warnings?.length ? ` (${error.warnings.join(" ")})` : "";
+    showError("analysisError", `${error.message}${notes}`);
+  } finally {
+    $("loading").classList.add("hidden");
+    submit.disabled = false;
+    $("fillSample").disabled = false;
+  }
+  if (!finished) return;
   if (!$("view-analyze").classList.contains("hidden")) $("results").scrollIntoView({ block: "start", behavior: "smooth" });
 });
 
 $("communityFilter").addEventListener("change", renderExplore);
-populateSelect("directoryState", MOCK.states, "All states");
-populateSelect("directoryNiche", MOCK.niches.map((niche) => niche.name), "All niches");
+populateSelect("directoryState", DATA.states, "All states");
+populateSelect("directoryNiche", DATA.niches.map((niche) => niche.name), "All niches");
 for (const id of ["directoryState", "directoryNiche"]) $(id).addEventListener("change", renderDirectory);
 renderDirectory();
 $("exploreMapModes").addEventListener("click", (event) => {
@@ -773,10 +793,10 @@ document.addEventListener("click", async (event) => {
   }
   if (job !== undefined) {
     const item = assessment.jobs[Number(job)];
-    showDetail(item.title, `<p>${escapeHTML(item.company)}</p><p class="muted small field-hint">${escapeHTML(item.location)} · ${escapeHTML(item.salary)}</p><p class="mt">${escapeHTML(item.description)}</p>`);
+    showDetail(item.title, `<p>${escapeHTML(item.company)}</p><p class="muted small field-hint">${escapeHTML(item.location)} · ${escapeHTML(item.salary)}</p><p class="mt">${escapeHTML(item.description)}</p>${safeUrl(item.url) ? `<p class="mt"><a class="btn small" href="${escapeHTML(item.url)}" target="_blank" rel="noopener noreferrer">View posting</a></p>` : ""}`);
   }
   if (community !== undefined) {
-    const item = MOCK.communities[Number(community)];
+    const item = DATA.communities[Number(community)];
     showDetail(item.title, `<p>${escapeHTML(item.description)}</p>${chips([item.niche, item.location, item.platform])}`);
   }
   if (eventId) {
@@ -790,7 +810,7 @@ document.addEventListener("click", async (event) => {
   }
   if (review && session) reviewContribution(review);
   if (reward && session) {
-    const item = MOCK.rewards.find((entry) => entry.id === reward);
+    const item = DATA.rewards.find((entry) => entry.id === reward);
     if (session.points < item.cost || session.redeemed.some((entry) => entry.id === item.id)) return;
     session.points -= item.cost;
     session.redeemed.push({ ...item, code: `DT-${item.id.toUpperCase()}-${String(session.redeemed.length + 1).padStart(3, "0")}` });

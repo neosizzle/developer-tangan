@@ -490,3 +490,14 @@ textarea:focus-visible, input:focus-visible, select:focus-visible { outline: 2px
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Backend integration */
+.warnings { background: var(--warn-soft); border-color: #fde68a; }
+.warnings p { margin: 0 0 6px; font-weight: 600; color: var(--warn); }
+.warnings ul { margin: 0; padding-left: 18px; font-size: 13px; }
+.backend-down { background: var(--bad-soft); border-color: #fecaca; color: var(--bad); margin-bottom: 16px; }
+.loading-stages { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; }
+.loading-stages li { opacity: 0.45; }
+.loading-stages li.done { opacity: 0.8; }
+.loading-stages li.done::before { content: "✓ "; }
+.loading-stages li.running { opacity: 1; font-weight: 600; }

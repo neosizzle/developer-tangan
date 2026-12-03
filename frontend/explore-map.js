@@ -328,9 +328,9 @@ function describeExploreRegion(region, rows, { metric, niche }) {
   if (niche >= 0) {
     const value = exploreMetricValue(counts[niche], metric);
     const color = metric === "gap" ? exploreScales.gap[value < 0 ? 0 : 2][1] : exploreScales[metric][1][1];
-    body = `<span class="explore-map-tip-value" style="color:${exploreHex(color)}">${format(value)}</span><span class="explore-map-tip-note">${label} · ${escapeHTML(MOCK.niches[niche].name)}</span>`;
+    body = `<span class="explore-map-tip-value" style="color:${exploreHex(color)}">${format(value)}</span><span class="explore-map-tip-note">${label} · ${escapeHTML(DATA.niches[niche].name)}</span>`;
   } else {
-    const parts = counts.map((row, index) => ({ name: MOCK.niches[index].name, value: exploreMetricValue(row, metric), color: exploreNicheColors[index] }))
+    const parts = counts.map((row, index) => ({ name: DATA.niches[index].name, value: exploreMetricValue(row, metric), color: exploreNicheColors[index] }))
       .sort((a, b) => b.value - a.value);
     const total = parts.reduce((sum, { value }) => sum + Math.abs(value), 0) || 1;
     const bar = metric === "gap" ? "" : `<span class="explore-map-tip-bar">${parts.map(({ value, color }) => `<span style="width:${(value / total * 100).toFixed(2)}%;background:${exploreHex(color)}"></span>`).join("")}</span>`;
@@ -526,7 +526,7 @@ function create3DExploreMap(viewport, hover, geometry, layer, onSelect, THREE, r
     const { selected, metric, niche } = layer.filters;
     const measure = { supply: "Profiles", demand: "Openings", gap: "Gap" }[metric];
     const encoding = niche >= 0 ? "color = value" : metric === "gap" ? "height = total gap · color = niche" : "height = total · color = niche";
-    hud.innerHTML = `<b>${measure}</b> · ${escapeHTML(niche < 0 ? "all niches" : MOCK.niches[niche].name)}<br><span>${encoding}${selected === "all" ? "" : " · isolated"}</span>`;
+    hud.innerHTML = `<b>${measure}</b> · ${escapeHTML(niche < 0 ? "all niches" : DATA.niches[niche].name)}<br><span>${encoding}${selected === "all" ? "" : " · isolated"}</span>`;
   }
 
   function flyTo(position, target) {

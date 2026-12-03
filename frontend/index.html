@@ -36,8 +36,8 @@
           <div class="chips" id="detected" aria-live="polite"></div>
 
           <label for="resume">Resume <span class="muted">(optional)</span></label>
-          <input id="resume" type="file" accept=".pdf,.doc,.docx,.txt" aria-describedby="resumeHint" />
-          <p id="resumeHint" class="muted small field-hint">Optional context for the matching.</p>
+          <input id="resume" type="file" accept=".pdf,.txt" aria-describedby="resumeHint" />
+          <p id="resumeHint" class="muted small field-hint">Optional. PDF or .txt; its projects count as evidence.</p>
 
           <label for="job">Target job</label>
           <textarea id="job" rows="4" required placeholder="Paste a job posting link, the requirements text, or describe the role you want."></textarea>
@@ -55,10 +55,14 @@
 
       <div id="loading" class="card loading hidden">
         <div class="spinner"></div>
-        <p id="loadingText">Fetching public profiles…</p>
+        <div>
+          <p id="loadingText">Fetching public profiles…</p>
+          <ol id="loadingStages" class="loading-stages"></ol>
+        </div>
       </div>
 
       <div id="results" class="hidden">
+        <div id="analysisWarnings" class="card warnings hidden" role="status"></div>
         <div class="card score-card">
           <div class="tier-mark" id="tierMark"><span id="tierMarkLabel"></span></div>
           <div class="score-copy">
@@ -339,10 +343,10 @@
     </div>
   </div>
 
-  <footer class="site-footer">DeveloperTangan · A clearer path into Malaysian tech. <span class="muted">Static demo · Fictional data · Refresh to reset.</span></footer>
+  <footer class="site-footer">DeveloperTangan · A clearer path into Malaysian tech. <span class="muted">Analysis runs on a local LLM · Events and rewards are demo data.</span></footer>
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="data.js"></script>
-  <script src="app.js"></script>
+  <!-- api.js loads DATA from the backend, then injects app.js -->
+  <script src="api.js"></script>
 </body>
 </html>
