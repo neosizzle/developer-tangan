@@ -1,5 +1,5 @@
-// Design preview: the Analyze page of frontend/index.html rebuilt with shadcn/ui + Magic UI.
-// Same sections in the same order; same backend endpoints. Explore and Contribute link to the real app.
+// Design preview of frontend/index.html rebuilt with shadcn/ui + Magic UI. Uses the backend when it answers on :8000,
+// otherwise bundled seed data and a browser-side mock analysis (src/lib/mock.ts).
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import {
   ArrowUpRight,
@@ -10,6 +10,7 @@ import {
   CircleDashed,
   Clock,
   FileText,
+  Info,
   Loader2,
   Sparkles,
   TriangleAlert,
@@ -17,8 +18,12 @@ import {
   X,
 } from "lucide-react"
 
-import { api, type AnalysisStatus, type AssessmentResult, type Evidence, type Job, type Project, type StaticData, type Tier } from "@/lib/api"
+import { api, type AnalysisStatus, type AssessmentResult, type EventItem, type Evidence, type Job, type Project, type StaticData, type Tier } from "@/lib/api"
+import { dateLabel, today } from "@/lib/format"
+import { MOCK_STATIC, runMockAnalysis, type MockInput } from "@/lib/mock"
 import { cn } from "@/lib/utils"
+import { Contribute } from "@/views/Contribute"
+import { Explore } from "@/views/Explore"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -36,8 +41,6 @@ import { GlyphMatrix } from "@/components/ui/glyph-matrix"
 import { MagicCard } from "@/components/ui/magic-card"
 import { NumberTicker } from "@/components/ui/number-ticker"
 import { ShimmerButton } from "@/components/ui/shimmer-button"
-
-const APP = "http://localhost:8000" // the real (vanilla) app, for the views this preview doesn't cover
 
 const TIERS: Record<Tier, { label: string; badge: string; bar: string; text: string }> = {
   3: { label: "Strong evidence", badge: "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 ring-emerald-600/20 dark:ring-emerald-400/30", bar: "bg-emerald-500", text: "text-emerald-600 dark:text-emerald-400" },
@@ -63,9 +66,6 @@ const DARK_LOGOS = new Set(["GitHub", "Devpost"])
 const RESUME_MAX_BYTES = 5 * 1024 * 1024
 
 const safeUrl = (url: string) => (/^https?:\/\//i.test(url || "") ? url : "")
-const today = () => new Date().toISOString().slice(0, 10)
-const dateLabel = (date: string) =>
-  new Date(`${date}T12:00:00`).toLocaleDateString("en-MY", { day: "numeric", month: "short", year: "numeric" })
 
 function profileHost(value: string): string | null {
   try {
@@ -97,44 +97,201 @@ function useTheme(): [Theme, () => void] {
   return [theme, toggle]
 }
 
+const API_MODE_KEY = "api-mode"
+
+export type Route = "analyze" | "explore" | "contribute"
+const ROUTES: Route[] = ["analyze", "explore", "contribute"]
+const routeOf = (): Route => {
+  const hash = location.hash.slice(1)
+  return ROUTES.includes(hash as Route) ? (hash as Route) : "analyze"
+}
+
+function useRoute(): Route {
+  const [route, setRoute] = useState(routeOf)
+  useEffect(() => {
+    const sync = () => {
+      setRoute(routeOf())
+      window.scrollTo({ top: 0, behavior: "instant" })
+    }
+    window.addEventListener("hashchange", sync)
+    return () => window.removeEventListener("hashchange", sync)
+  }, [])
+  return route
+}
+
+const HEROES: Record<Route, { badge: string; title: string; text: string }> = {
+  analyze: {
+    badge: "Evidence-based upskilling for Malaysian developers",
+    title: "See yourself the way employers do.",
+    text: "Paste your public profiles and the job you want — we map your evidence to every requirement and rate it in three tiers.",
+  },
+  explore: {
+    badge: "Malaysia's tech landscape",
+    title: "Explore where tech is growing.",
+    text: "Compare demand across niches, then find events, communities and institutions near you before committing to a goal.",
+  },
+  contribute: {
+    badge: "Community-powered event feed",
+    title: "Share events, earn rewards.",
+    text: "Report Malaysian tech events, follow their validation, and redeem points for partner vouchers and badges.",
+  },
+}
+
 export default function App() {
   const [theme, toggleTheme] = useTheme()
+  const route = useRoute()
   const [data, setData] = useState<StaticData | null>(null)
-  const [loadError, setLoadError] = useState("")
+  const [reachable, setReachable] = useState(false)
+  const [preferLive, setPreferLive] = useState(() => localStorage.getItem(API_MODE_KEY) !== "sample")
+  const [probing, setProbing] = useState(false)
+  const live = reachable && preferLive
+  const [events, setEvents] = useState<EventItem[]>([])
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(null)
   useEffect(() => {
-    api.getStatic().then(setData).catch(() => setLoadError("The backend isn't reachable. Start uvicorn on :8000."))
+    const use = (loaded: StaticData, isReachable: boolean) => {
+      setData(loaded)
+      setReachable(isReachable)
+      setEvents(loaded.events)
+    }
+    api.getStatic().then((loaded) => use(loaded, true)).catch(() => use(MOCK_STATIC, false))
   }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), 3200)
+    return () => clearTimeout(timer)
+  }, [toast])
+  const notify = (message: string) => setToast({ id: Date.now(), message })
+
+  function setApiMode(mode: "live" | "sample") {
+    localStorage.setItem(API_MODE_KEY, mode)
+    setPreferLive(mode === "live")
+  }
+  // Re-checks the backend on every switch to live, so starting it after the page loaded still works.
+  async function toggleApi() {
+    if (live) {
+      setApiMode("sample")
+      return notify("Live API off. Analyses now run in your browser on sample data.")
+    }
+    setProbing(true)
+    try {
+      await api.getStatic()
+      setReachable(true)
+      setApiMode("live")
+      notify("Live API on. Analyses now use the backend.")
+    } catch {
+      setReachable(false)
+      notify("The backend isn't reachable, so the app stays on sample data.")
+    } finally {
+      setProbing(false)
+    }
+  }
 
   return (
     <div className="min-h-svh overflow-x-clip bg-background text-foreground">
-      <Header theme={theme} onToggleTheme={toggleTheme} />
+      <Header
+        theme={theme}
+        route={route}
+        onToggleTheme={toggleTheme}
+        live={live}
+        apiBusy={!data || probing}
+        onToggleApi={() => void toggleApi()}
+      />
       <main className="mx-auto max-w-5xl px-5 pb-24">
-        <Hero theme={theme} />
-        {loadError && (
-          <Alert variant="destructive" className="mb-6">
-            <TriangleAlert />
-            <AlertTitle>Backend unavailable</AlertTitle>
-            <AlertDescription>{loadError}</AlertDescription>
+        <Hero key={route} theme={theme} {...HEROES[route]} />
+        {data && !reachable && (
+          <Alert className="mb-6">
+            <Info />
+            <AlertTitle>Running offline with sample data</AlertTitle>
+            <AlertDescription>
+              The backend isn't reachable, so analyses, events and rewards use built-in demo data. For live analyses, start it from{" "}
+              <code className="font-mono text-xs">backend/</code> with <code className="font-mono text-xs">uv run uvicorn app.main:app</code>,
+              then turn on Live API in the top bar.
+            </AlertDescription>
           </Alert>
         )}
-        {data && <Analyze data={data} />}
+        {data && reachable && !preferLive && route === "analyze" && (
+          <Alert className="mb-6">
+            <Info />
+            <AlertTitle>Live API is off</AlertTitle>
+            <AlertDescription>
+              Analyses run in your browser on built-in sample data. Turn on Live API in the top bar to analyze with the backend.
+            </AlertDescription>
+          </Alert>
+        )}
+        {data && (
+          <>
+            <div hidden={route !== "analyze"}><Analyze data={data} live={live} events={events} /></div>
+            <div hidden={route !== "explore"}><Explore data={data} events={events} /></div>
+            <div hidden={route !== "contribute"}>
+              <Contribute data={data} events={events} onPublish={(event) => setEvents((list) => [...list, event])} notify={notify} />
+            </div>
+          </>
+        )}
       </main>
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg animate-in fade-in slide-in-from-bottom-2"
+        >
+          {toast.message}
+        </div>
+      )}
     </div>
   )
 }
 
-function Header({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => void }) {
+function Header({
+  theme,
+  route,
+  onToggleTheme,
+  live,
+  apiBusy,
+  onToggleApi,
+}: {
+  theme: Theme
+  route: Route
+  onToggleTheme: () => void
+  live: boolean
+  apiBusy: boolean
+  onToggleApi: () => void
+}) {
   return (
     <header className="sticky top-0 z-20 border-b bg-background/80 backdrop-blur-md dark:bg-[#010409]/85">
-      <div className="mx-auto flex max-w-5xl items-center gap-3 px-5 py-3">
-        <a href="#" className="mr-auto text-[17px] tracking-tight">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3">
+        <a href="#analyze" className="mr-auto text-[17px] tracking-tight">
           Developer<b className="bg-gradient-to-r from-cyan-700 to-cyan-500 dark:from-[#79c0ff] dark:to-[#58a6ff] bg-clip-text text-transparent">Tangan</b>
         </a>
-        <nav className="flex gap-1 rounded-lg bg-muted p-1 text-sm">
-          <span className="rounded-md bg-background px-3 py-1 font-medium shadow-sm">Analyze</span>
-          <a className="rounded-md px-3 py-1 text-muted-foreground hover:text-foreground" href={`${APP}/#explore`}>Explore</a>
-          <a className="rounded-md px-3 py-1 text-muted-foreground hover:text-foreground" href={`${APP}/#contribute`}>Contribute</a>
+        <nav className="order-last flex w-full gap-1 rounded-lg bg-muted p-1 text-sm sm:order-none sm:w-auto">
+          {ROUTES.map((name) => (
+            <a
+              key={name}
+              href={`#${name}`}
+              aria-current={route === name ? "page" : undefined}
+              className={cn(
+                "flex-1 rounded-md px-3 py-1 text-center capitalize sm:flex-none",
+                route === name ? "bg-background font-medium shadow-sm" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {name}
+            </a>
+          ))}
         </nav>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onToggleApi}
+          disabled={apiBusy}
+          aria-pressed={live}
+          title={live ? "Using the live API. Click to use sample data." : "Using sample data. Click to use the live API."}
+        >
+          <span
+            aria-hidden
+            className={cn("size-2 rounded-full", live ? "bg-emerald-500" : "bg-muted-foreground/40", apiBusy && "animate-pulse")}
+          />
+          Live API
+        </Button>
         <Button
           variant="ghost"
           size="icon"
@@ -149,7 +306,7 @@ function Header({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => v
   )
 }
 
-function Hero({ theme }: { theme: Theme }) {
+function Hero({ theme, badge, title, text }: { theme: Theme; badge: string; title: string; text: string }) {
   return (
     <section className="relative isolate mb-8 pt-14 pb-10">
       {/* full window width, while the hero text stays in the content column */}
@@ -166,17 +323,15 @@ function Hero({ theme }: { theme: Theme }) {
       <BlurFade delay={0.05} inView>
         <div className="mb-4 inline-flex rounded-full border bg-background/70 px-3 py-1 text-xs">
           <AnimatedShinyText className="inline-flex items-center gap-1.5">
-            <Sparkles className="size-3.5" /> Evidence-based upskilling for Malaysian developers
+            <Sparkles className="size-3.5" /> {badge}
           </AnimatedShinyText>
         </div>
       </BlurFade>
       <BlurFade delay={0.12} inView>
-        <h1 className="max-w-2xl text-4xl font-semibold tracking-tight sm:text-5xl">See yourself the way employers do.</h1>
+        <h1 className="max-w-2xl text-4xl font-semibold tracking-tight sm:text-5xl">{title}</h1>
       </BlurFade>
       <BlurFade delay={0.2} inView>
-        <p className="mt-4 max-w-xl text-muted-foreground">
-          Paste your public profiles and the job you want — we map your evidence to every requirement and rate it in three tiers.
-        </p>
+        <p className="mt-4 max-w-xl text-muted-foreground">{text}</p>
       </BlurFade>
     </section>
   )
@@ -184,7 +339,7 @@ function Hero({ theme }: { theme: Theme }) {
 
 // ---- Analyze: form + platforms, progress, results ------------------------------------------------------------
 
-function Analyze({ data }: { data: StaticData }) {
+function Analyze({ data, live, events }: { data: StaticData; live: boolean; events: EventItem[] }) {
   const [profiles, setProfiles] = useState("")
   const [job, setJob] = useState("")
   const [location, setLocation] = useState("all")
@@ -192,7 +347,7 @@ function Analyze({ data }: { data: StaticData }) {
   const [error, setError] = useState("")
   const [status, setStatus] = useState<AnalysisStatus | null>(null)
   const [running, setRunning] = useState(false)
-  const [result, setResult] = useState<{ data: AssessmentResult; warnings: string[] } | null>(null)
+  const [result, setResult] = useState<{ data: AssessmentResult; warnings: string[]; mock: boolean } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
 
@@ -221,31 +376,47 @@ function Analyze({ data }: { data: StaticData }) {
     if (fileInput.current) fileInput.current.value = ""
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    if (!lines.length || unrecognized) {
-      return setError("Enter a supported public profile URL on each line. Supported platforms are listed beside the form.")
-    }
-    if (!job.trim()) return setError("Add a target job or a short description of the role.")
+  async function run(input: MockInput, mock: boolean) {
     setError("")
     setRunning(true)
     setResult(null)
     setStatus(null)
-    const form = new FormData()
-    form.append("profiles", profiles)
-    form.append("job", job)
-    form.append("location", location)
-    if (resume) form.append("resume", resume)
     try {
-      const { id } = await api.startAnalysis(form)
-      const done = await api.pollAnalysis(id, setStatus)
-      setResult({ data: done.result!, warnings: done.warnings })
+      let done: AnalysisStatus
+      if (mock) {
+        done = await runMockAnalysis(input, data.platforms, setStatus)
+      } else {
+        const form = new FormData()
+        form.append("profiles", input.profiles)
+        form.append("job", input.job)
+        form.append("location", location)
+        if (input.resume) form.append("resume", input.resume)
+        const { id } = await api.startAnalysis(form)
+        done = await api.pollAnalysis(id, setStatus)
+      }
+      setResult({ data: done.result!, warnings: done.warnings, mock })
       setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setRunning(false)
     }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!lines.length || unrecognized) {
+      return setError("Enter a supported public profile URL on each line. Supported platforms are listed beside the form.")
+    }
+    if (!job.trim()) return setError("Add a target job or a short description of the role.")
+    void run({ profiles, job, resume }, !live)
+  }
+
+  function tryExample() {
+    setProfiles(data.sample.profiles)
+    setJob(data.sample.job)
+    clearResume()
+    void run({ profiles: data.sample.profiles, job: data.sample.job }, !live)
   }
 
   return (
@@ -394,10 +565,7 @@ function Analyze({ data }: { data: StaticData }) {
                     type="button"
                     variant="outline"
                     disabled={running}
-                    onClick={() => {
-                      setProfiles(data.sample.profiles)
-                      setJob(data.sample.job)
-                    }}
+                    onClick={tryExample}
                   >
                     Try an example
                   </Button>
@@ -419,7 +587,7 @@ function Analyze({ data }: { data: StaticData }) {
 
       {running && <Progressing status={status} />}
       <div ref={resultsRef} className="scroll-mt-20">
-        {result && <Results result={result.data} warnings={result.warnings} location={location} events={data.events} />}
+        {result && <Results result={result.data} warnings={result.warnings} mock={result.mock} location={location} events={events} />}
       </div>
     </>
   )
@@ -499,7 +667,7 @@ function Progressing({ status }: { status: AnalysisStatus | null }) {
 
 // ---- Results ---------------------------------------------------------------------------------------------------
 
-function Results({ result, warnings, location, events }: { result: AssessmentResult; warnings: string[]; location: string; events: StaticData["events"] }) {
+function Results({ result, warnings, mock, location, events }: { result: AssessmentResult; warnings: string[]; mock: boolean; location: string; events: EventItem[] }) {
   const { skills } = result
   const total = skills.reduce((sum, s) => sum + s.tier, 0)
   const overall: Tier = total >= skills.length * 2.5 ? 3 : total >= skills.length * 1.5 ? 2 : 1
@@ -508,6 +676,18 @@ function Results({ result, warnings, location, events }: { result: AssessmentRes
 
   return (
     <div className="mt-10 grid gap-6">
+      {mock && (
+        <BlurFade inView>
+          <Alert className="border-cyan-200 dark:border-[#388bfd66] bg-cyan-50/60 dark:bg-[#388bfd1a]">
+            <Sparkles />
+            <AlertTitle>Sample analysis</AlertTitle>
+            <AlertDescription>
+              Generated in your browser from built-in demo data: no profiles were fetched and no model was run. Evidence comes only from the
+              platforms you listed, and job listings are examples.
+            </AlertDescription>
+          </Alert>
+        </BlurFade>
+      )}
       {warnings.length > 0 && (
         <BlurFade inView>
           <Alert className="border-amber-200 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200">
@@ -766,7 +946,7 @@ function ProjectCard({ project }: { project: Project }) {
   )
 }
 
-function Upskilling({ result, location, events }: { result: AssessmentResult; location: string; events: StaticData["events"] }) {
+function Upskilling({ result, location, events }: { result: AssessmentResult; location: string; events: EventItem[] }) {
   const matching = useMemo(
     () =>
       events

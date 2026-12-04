@@ -88,13 +88,57 @@ export interface EventItem {
   price?: string
   description: string
   status: string
+  link?: string
+}
+export interface Niche {
+  name: string
+  demand: number
+  supply: number
+}
+export interface Community {
+  title: string
+  niche: string
+  platform: string
+  location: string
+  description: string
+}
+export interface Contribution {
+  id: string
+  title: string
+  niche: string
+  type: string
+  date: string
+  state: string
+  status: "submitted" | "reviewing" | "verified" | "rejected"
+  note: string
+  link?: string
+  notes?: string
+}
+export interface Institution {
+  name: string
+  type: string
+  state: string
+  niches: string[]
+}
+export interface Reward {
+  id: string
+  title: string
+  partner: string
+  cost: number
+  type: "voucher" | "badge" | string
 }
 export interface StaticData {
   platforms: Platform[]
   retired_platforms: RetiredPlatform[]
   states: string[]
+  niches: Niche[]
+  types: string[]
   sample: { profiles: string; job: string }
   events: EventItem[]
+  communities: Community[]
+  contributions: Contribution[]
+  institutions: Institution[]
+  rewards: Reward[]
 }
 
 async function json<T>(response: Response): Promise<T> {
@@ -104,7 +148,12 @@ async function json<T>(response: Response): Promise<T> {
 }
 
 export const api = {
-  getStatic: () => fetch("/api/static").then((r) => json<StaticData>(r)),
+  // A short timeout: when nothing (or another app) answers on :8000 the page falls back to bundled data.
+  async getStatic(): Promise<StaticData> {
+    const data = await fetch("/api/static", { signal: AbortSignal.timeout(3000) }).then((r) => json<StaticData>(r))
+    if (!Array.isArray(data.platforms)) throw new Error("Not the DeveloperTangan backend.")
+    return data
+  },
   startAnalysis: (form: FormData) =>
     fetch("/api/analyze", { method: "POST", body: form }).then((r) => json<{ id: string }>(r)),
   async pollAnalysis(id: string, onProgress: (status: AnalysisStatus) => void): Promise<AnalysisStatus> {
