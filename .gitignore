@@ -16,7 +16,3 @@ __pycache__/
 backend/data/
 *.db
 *.db-journal
-
-#sq's stuff
-.local
-

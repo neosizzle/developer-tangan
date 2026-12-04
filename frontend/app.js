@@ -39,7 +39,7 @@ function populateSelect(id, values, firstLabel) {
 function route() {
   closeModal();
   const requested = location.hash.slice(1);
-  const current = ["home", "analyze", "explore", "community", "contribute"].includes(requested) ? requested : "home";
+  const current = ["analyze", "explore", "contribute"].includes(requested) ? requested : "analyze";
   document.querySelectorAll(".view").forEach((view) => view.classList.toggle("hidden", view.id !== `view-${current}`));
   document.querySelectorAll("[data-route]").forEach((link) => {
     const active = link.dataset.route === current;
@@ -47,8 +47,7 @@ function route() {
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
-  if (current === "explore") renderExplore();
-  if (current === "community") renderDirectory();
+  if (current === "explore") { renderExplore(); renderDirectory(); }
   if (current === "contribute") renderContributor();
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -407,7 +406,7 @@ function renderExploreEvidence(rows, nicheIndex) {
     <section>
       <h4>Build skills here</h4>
       <p class="section-label">Upcoming events</p>
-      ${shownEvents.length ? `${localEvents.length ? "" : `<p class="muted small">No events listed in ${escapeHTML(state)} yet. Online events open to everyone:</p>`}<ul>${shownEvents.map(eventRow).join("")}</ul>${localEvents.length > shownEvents.length ? `<p class="muted small">+${localEvents.length - shownEvents.length} more in the <a href="#community">community directory</a>.</p>` : ""}` : `<p class="muted small">No upcoming events listed${state === "all" ? "" : ` in ${escapeHTML(state)}`} for this niche.</p>`}
+      ${shownEvents.length ? `${localEvents.length ? "" : `<p class="muted small">No events listed in ${escapeHTML(state)} yet. Online events open to everyone:</p>`}<ul>${shownEvents.map(eventRow).join("")}</ul>${localEvents.length > shownEvents.length ? `<p class="muted small">+${localEvents.length - shownEvents.length} more in the community directory below.</p>` : ""}` : `<p class="muted small">No upcoming events listed${state === "all" ? "" : ` in ${escapeHTML(state)}`} for this niche.</p>`}
       <p class="section-label">Institutions teaching ${niche ? escapeHTML(niche) : "tech"}</p>
       ${institutions.length ? `<ul>${institutions.map((item) => `<li><div><strong>${escapeHTML(item.name)}</strong><span>${escapeHTML(item.type)} · ${escapeHTML(item.state)}</span><span>${item.niches.map(escapeHTML).join(", ")}</span></div></li>`).join("")}</ul>` : `<p class="muted small">No listed institutions in ${escapeHTML(state)} teach this niche.</p>`}
     </section>`;

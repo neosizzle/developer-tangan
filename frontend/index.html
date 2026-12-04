@@ -3,43 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DeveloperTangan — Find your next step in tech</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <title>DeveloperTangan — See yourself the way employers do</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <a href="#home" class="brand">Developer<b>Tangan</b></a>
+    <a href="#analyze" class="brand">Developer<b>Tangan</b></a>
     <nav class="tabs">
       <a href="#analyze" data-route="analyze">Analyze</a>
       <a href="#explore" data-route="explore">Explore</a>
-      <a href="#community" data-route="community">Community directory</a>
       <a href="#contribute" data-route="contribute">Contribute</a>
     </nav>
   </header>
 
   <main>
-    <section id="view-home" class="view landing-view">
-      <div class="landing-hero">
-        <p class="landing-kicker">Your next step in Malaysian tech</p>
-        <h1>Make your skills<br /><span>go further.</span></h1>
-        <p class="landing-copy">See how your experience matches a tech role, discover what to learn next, and find opportunities across Malaysia.</p>
-        <div class="landing-actions">
-          <a class="btn landing-primary" href="#analyze">Check my fit <span aria-hidden="true">→</span></a>
-          <a class="landing-secondary" href="#explore">Explore the tech scene</a>
-        </div>
+    <section id="view-analyze" class="view">
+      <div class="hero">
+        <h1>See yourself the way employers do.</h1>
+        <p class="muted">Paste your public profiles and the job you want — we map your evidence to every requirement and rate it in three tiers.</p>
       </div>
-      <div class="landing-steps" aria-label="What you can do">
-        <a class="landing-step" href="#analyze"><span class="landing-step-number">01</span><span><strong>Check your fit</strong><small>Match your profile to a role</small></span><span class="landing-arrow" aria-hidden="true">↗</span></a>
-        <a class="landing-step" href="#explore"><span class="landing-step-number">02</span><span><strong>Explore opportunities</strong><small>Browse jobs, events, and communities</small></span><span class="landing-arrow" aria-hidden="true">↗</span></a>
-        <a class="landing-step" href="#contribute"><span class="landing-step-number">03</span><span><strong>Share what you know</strong><small>Help grow Malaysia's tech directory</small></span><span class="landing-arrow" aria-hidden="true">↗</span></a>
-      </div>
-      <p class="landing-note">A clearer path from what you can do to what you can become.</p>
-    </section>
 
-    <section id="view-analyze" class="view hidden">
       <div class="analyze-layout">
         <aside class="platforms" id="platforms">
           <h2 class="platforms-title" id="platformsTitle">Supported platforms</h2>
@@ -47,7 +30,6 @@
         </aside>
 
         <form class="card form" id="analyzeForm">
-          <p class="muted small analyze-hint">Add your public profiles and a target role to see how your skills match.</p>
           <label for="profiles">Your public profiles</label>
           <textarea id="profiles" rows="4" required placeholder="One public profile link per line" aria-describedby="profileHint"></textarea>
           <p id="profileHint" class="muted small field-hint">Paste links from any supported platform.</p>
@@ -124,6 +106,11 @@
 
     <!-- EXPLORE -->
     <section id="view-explore" class="view hidden">
+      <div class="hero">
+        <h1>Explore Malaysia's tech landscape</h1>
+        <p class="muted">See where tech roles are being hired right now, browse live postings, and find communities before committing to a goal.</p>
+      </div>
+
       <div class="card explore-map">
         <div class="explore-map-header">
           <p class="eyebrow" id="exploreMapType">Malaysia · 3D map</p>
@@ -201,18 +188,12 @@
         <div class="explore-map-evidence" id="exploreMapEvidence" aria-live="polite"></div>
       </div>
 
-      <p class="muted small explore-directory-shortcut">Events and communities are in the <a href="#community">Community directory</a>.</p>
-
-    </section>
-
-    <!-- COMMUNITY DIRECTORY -->
-    <section id="view-community" class="view hidden">
-      <section class="directory community-page" aria-labelledby="directoryTitle">
+      <section class="directory" id="exploreDirectory" aria-labelledby="directoryTitle">
         <div class="directory-head">
           <div>
             <p class="eyebrow">Community directory</p>
             <h2 id="directoryTitle">Get involved</h2>
-            <p class="muted small">Upcoming events and communities to help you learn and connect.</p>
+            <p class="muted small">Upcoming events and communities you can join. This directory has its own filters and doesn't change the map.</p>
           </div>
           <div class="directory-filters">
             <label>State <select id="directoryState"></select></label>
@@ -378,6 +359,7 @@
     </div>
   </div>
 
+  <footer class="site-footer">DeveloperTangan · A clearer path into Malaysian tech. <span class="muted">Analysis runs on a local LLM · Events and rewards are demo data.</span></footer>
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
   <!-- api.js loads DATA from the backend, then injects app.js -->
