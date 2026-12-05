@@ -15,7 +15,7 @@ const API = {
       throw new Error(detail || `Request failed (HTTP ${response.status})`);
     }
     return body;
-  },
+  },	
 
   getStatic() {
     return this.request("/static");

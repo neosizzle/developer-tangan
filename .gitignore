@@ -16,3 +16,5 @@ __pycache__/
 backend/data/
 *.db
 *.db-journal
+
+.local

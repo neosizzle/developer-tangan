@@ -36,10 +36,23 @@ function populateSelect(id, values, firstLabel) {
   values.forEach((value) => $(id).add(new Option(value, value)));
 }
 
+function setTheme(theme, persist = true) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $("brandLogo").src = dark ? "logo/devtangan_split_dark_white.svg" : "logo/devtangan%20logo%20split%20dark%20.svg";
+  const toggle = $("themeToggle");
+  toggle.setAttribute("aria-pressed", String(dark));
+  toggle.setAttribute("aria-label", `Switch to ${dark ? "light" : "dark"} mode`);
+  toggle.title = `Switch to ${dark ? "light" : "dark"} mode`;
+  if (persist) {
+    try { localStorage.setItem("devtangan-theme", dark ? "dark" : "light"); } catch {}
+  }
+}
+
 function route() {
   closeModal();
   const requested = location.hash.slice(1);
-  const current = ["analyze", "explore", "contribute"].includes(requested) ? requested : "analyze";
+  const current = ["home", "analyze", "explore", "community", "contribute"].includes(requested) ? requested : "home";
   document.querySelectorAll(".view").forEach((view) => view.classList.toggle("hidden", view.id !== `view-${current}`));
   document.querySelectorAll("[data-route]").forEach((link) => {
     const active = link.dataset.route === current;
@@ -47,7 +60,8 @@ function route() {
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
-  if (current === "explore") { renderExplore(); renderDirectory(); }
+  if (current === "explore") renderExplore();
+  if (current === "community") renderDirectory();
   if (current === "contribute") renderContributor();
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -96,7 +110,7 @@ function profileLines() {
 
 function renderPlatforms() {
   const detected = [...new Set(profileLines().map(recognizeProfile).filter(Boolean).map((platform) => platform.name))];
-  $("platformsList").innerHTML = MOCK.platforms.map((platform) => `<li class="${detected.includes(platform.name) ? "on" : ""}"><span>${escapeHTML(platform.name)}</span><span class="dot" aria-hidden="true"></span></li>`).join("");
+  $("platformsList").innerHTML = MOCK.platforms.map((platform) => `<li class="${detected.includes(platform.name) ? "on" : ""}"><span class="platform-name">${platform.icon ? `<img class="platform-logo" src="assets/platforms/${escapeHTML(platform.icon)}" alt="" loading="lazy">` : `<span class="platform-logo badge" aria-hidden="true">CTF</span>`}<span>${escapeHTML(platform.name)}</span></span><span class="dot" aria-hidden="true"></span></li>`).join("");
   $("detected").innerHTML = detected.map((name) => `<span class="chip ok">${escapeHTML(name)} · recognized</span>`).join("");
   const unsupported = profileLines().filter((line) => !recognizeProfile(line)).length;
   if (unsupported) $("detected").insertAdjacentHTML("beforeend", `<span class="chip bad">${unsupported} unrecognized ${unsupported === 1 ? "link" : "links"}</span>`);
@@ -390,7 +404,7 @@ function renderExploreEvidence(rows, nicheIndex) {
       <ul class="explore-evidence-bars">${supplyRows.map(({ name, color, now, added }) => `<li><span class="name"><i style="background:${exploreHex(color)}"></i>${escapeHTML(name)}</span><span class="bar"><span style="width:${now / maxSupply * 100}%;background:${exploreHex(color)}"></span></span><span class="value">${now.toLocaleString()}${added === null ? "" : ` <em>${added >= 0 ? "+" : "−"}${Math.abs(added)}</em>`}</span></li>`).join("")}</ul>
       <p class="muted small">Numbers in italics are the change since ${previous ? explorePeriods[explorePeriod - 1] : "the previous quarter"}.</p>
       <p class="section-label">Events building skills here</p>
-      ${shownEvents.length ? `${localEvents.length ? "" : `<p class="muted small">No events listed in ${escapeHTML(state)} yet — online events open to everyone:</p>`}<ul>${shownEvents.map(eventRow).join("")}</ul>${localEvents.length > shownEvents.length ? `<p class="muted small">+${localEvents.length - shownEvents.length} more in the community directory below.</p>` : ""}` : `<p class="muted small">No upcoming events listed${state === "all" ? "" : ` in ${escapeHTML(state)}`} for this niche.</p>`}
+      ${shownEvents.length ? `${localEvents.length ? "" : `<p class="muted small">No events listed in ${escapeHTML(state)} yet — online events open to everyone:</p>`}<ul>${shownEvents.map(eventRow).join("")}</ul>${localEvents.length > shownEvents.length ? `<p class="muted small">+${localEvents.length - shownEvents.length} more in the <a href="#community">Community directory</a>.</p>` : ""}` : `<p class="muted small">No upcoming events listed${state === "all" ? "" : ` in ${escapeHTML(state)}`} for this niche.</p>`}
       <p class="section-label">Institutions supplying talent</p>
       ${linked.length ? `<ul>${linked.map((item) => `<li><div><strong>${escapeHTML(item.name)}</strong><span>${escapeHTML(item.type)} · ${escapeHTML(item.state)}</span><span>${item.niches.map(escapeHTML).join(", ")}</span></div><span class="explore-evidence-count"><strong>${item.profiles.toLocaleString()}</strong><span>profiles</span></span></li>`).join("")}</ul><p class="muted small">Profile counts per institution are illustrative.</p>` : `<p class="muted small">No listed institutions in ${escapeHTML(state)} teach this niche — local profiles are self-taught or trained elsewhere.</p>`}
     </section>`;
@@ -534,6 +548,12 @@ populateSelect("cNiche", MOCK.niches.map((niche) => niche.name));
 populateSelect("cType", MOCK.types);
 populateSelect("cState", [...MOCK.states, "Online"]);
 $("cDate").min = today();
+let savedTheme = "light";
+try { savedTheme = localStorage.getItem("devtangan-theme") || "light"; } catch {}
+setTheme(savedTheme === "dark" ? "dark" : "light", false);
+$("themeToggle").addEventListener("click", () => {
+  setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+});
 renderPlatforms();
 route();
 window.addEventListener("hashchange", route);
